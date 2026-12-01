@@ -12,7 +12,7 @@ stage_gate = load_tool("stage_gate")
 def valid_state():
     skill_path = ROOT / "skills/agent-next/SKILL.md"
     return {
-        "schema_version": 3,
+        "schema_version": 5,
         "run_id": "demo",
         "project_id": "shop-platform",
         "tracks": ["storefront"],
@@ -71,7 +71,6 @@ def valid_state():
                 "path": "outputs/shop-platform/requirements/requirement.md",
                 "producer_phase": "Requirement Specification",
                 "source_artifacts": [],
-                "evidence": [],
                 "validation": {"status": "pending"},
             }
         ],
@@ -99,6 +98,18 @@ class ValidateRunStateTests(unittest.TestCase):
             state = valid_state()
             state["artifacts"][0]["path"] = artifact_path.relative_to(ROOT).as_posix()
             self.assertEqual(validate_run_state.check_state(state), [])
+
+    def test_artifact_entry_omits_evidence_from_state(self):
+        state = valid_state()
+        self.assertNotIn("evidence", state["artifacts"][0])
+        errors = validate_run_state.check_schema(state, validate_run_state.DEFAULT_SCHEMA)
+        self.assertEqual(errors, [])
+
+    def test_state_artifact_evidence_is_rejected_by_schema(self):
+        state = valid_state()
+        state["artifacts"][0]["evidence"] = ["feishu:doc-001"]
+        errors = validate_run_state.check_schema(state, validate_run_state.DEFAULT_SCHEMA)
+        self.assertTrue(any("evidence" in error for error in errors), errors)
 
     def test_invalid_defaults_fail_closed(self):
         state = valid_state()

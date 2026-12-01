@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from .contracts import ContractError, load_yaml, validate_capability
 from .inventory import InventoryReport
-from .phases import normalize_phase, phase_validation_error
+from .phases import normalize_phase_in, phase_tables, phase_validation_error
 from .workflow_registry import WorkflowRegistryError, load_workflow
 
 
@@ -46,6 +46,8 @@ class PlanStep:
     reason: str
     side_effect: bool
     action_class: str
+    reuse_artifacts: tuple[str, ...] = ()
+    inputs: tuple[str, ...] = ()
 
 
 @dataclass
@@ -163,6 +165,7 @@ def build_plan(
     scope_id: str,
     inventory: InventoryReport,
     registry: CapabilityRegistry,
+    chosen_inputs: Sequence[str] = (),
 ) -> PlanReport:
     report = PlanReport(goal=goal, scope_id=scope_id)
     if inventory.errors:
@@ -175,6 +178,20 @@ def build_plan(
     scope_records = [
         record for record in inventory.records if record.scope_id == scope_id
     ]
+    preferred: dict[str, str] = {}
+    for reference in chosen_inputs:
+        chosen = next(
+            (
+                record
+                for record in scope_records
+                if f"{record.artifact_id}@{record.revision}" == reference
+            ),
+            None,
+        )
+        if chosen is None or chosen.effective_status != "ready":
+            report.blockers.append(f"chosen input is not a ready artifact in {scope_id}: {reference}")
+            continue
+        preferred[chosen.artifact_type] = reference
     ready_types = {
         record.artifact_type
         for record in scope_records
@@ -243,39 +260,62 @@ def build_plan(
     if report.blockers:
         return report
 
+    selected_for_goal = {item.capability_id for item in state.selected}
+    optional_phases: set[str] = set()
     if state.selected:
         if registry.root is None:
             report.blockers.append("capability registry root is unavailable")
             return report
-        phases = tuple(
-            phase.name
-            for phase in load_workflow(registry.root, registry.workflow).phases
-        )
-        first_selected_phase = min(
-            phases.index(
-                normalize_phase(
-                    str(item.metadata["phase"]), registry.workflow, root=registry.root
+        workflow_record = load_workflow(registry.root, registry.workflow)
+        phases = tuple(phase.name for phase in workflow_record.phases)
+        gates = [dict(phase.gate) for phase in workflow_record.phases]
+        optional_phases = {
+            phase.name for phase in workflow_record.phases if phase.gate.get("optional")
+        }
+
+        canonical_phases, alias_table = phase_tables(registry.root)
+
+        def phase_index(capability: CapabilityRecord) -> int:
+            return phases.index(
+                normalize_phase_in(
+                    str(capability.metadata["phase"]),
+                    registry.workflow,
+                    canonical_phases=canonical_phases,
+                    aliases=alias_table,
                 )
             )
-            for item in state.selected
-        )
-        phase_prerequisites = [
-            item
-            for item in registry.records
-            if not item.metadata["produces"]
-            and phases.index(
-                normalize_phase(
-                    str(item.metadata["phase"]), registry.workflow, root=registry.root
-                )
-            )
-            < first_selected_phase
-        ]
-        state.selected = [*phase_prerequisites, *state.selected]
+
+        by_phase: dict[int, list[CapabilityRecord]] = {}
+        for item in registry.records:
+            by_phase.setdefault(phase_index(item), []).append(item)
+        covered = {phase_index(item) for item in state.selected}
+        # A run starts at the first phase of the workflow, and every phase gate
+        # requires its predecessor to have passed, so the route has to include
+        # each phase up to the goal even when its artifacts already exist.
+        first, last = 0, max(covered)
+        ordered: list[CapabilityRecord] = []
+        for index in range(first, last + 1):
+            if index not in covered:
+                ordered.extend(by_phase.get(index, []))
+                continue
+            for item in by_phase.get(index, []):
+                outputs = set(item.metadata["produces"])
+                if item.capability_id not in selected_for_goal and outputs and outputs <= ready_types:
+                    ordered.append(item)
+            ordered.extend(item for item in state.selected if phase_index(item) == index)
+        state.selected = ordered
 
     available = set(ready_types)
+    produced_by_plan = {
+        artifact_type
+        for capability in state.selected
+        for artifact_type in capability.metadata["produces"]
+    }
     for capability in state.selected:
         metadata = capability.metadata
         outputs = tuple(metadata["produces"])
+        required = tuple(metadata.get("requires", {}).get("all", []))
+        optional = tuple(metadata.get("optional", []))
         existing = {
             record.artifact_type: record.effective_status
             for record in scope_records
@@ -284,10 +324,51 @@ def build_plan(
         non_ready = {
             artifact_type: status
             for artifact_type, status in existing.items()
-            if status != "ready"
+            if status != "ready" and artifact_type not in ready_types
         }
         missing_outputs = [item for item in outputs if item not in existing]
+        bound_inputs: list[str] = []
+        for required_type in required:
+            if required_type in produced_by_plan:
+                continue
+            candidates = sorted(
+                f"{record.artifact_id}@{record.revision}"
+                for record in scope_records
+                if record.artifact_type == required_type
+                and record.effective_status == "ready"
+            )
+            if len(candidates) > 1:
+                chosen = preferred.get(required_type)
+                if chosen in candidates:
+                    bound_inputs.append(str(chosen))
+                else:
+                    report.blockers.append(
+                        f"multiple ready {required_type} artifacts for scope {scope_id}: "
+                        f"{', '.join(candidates)}; pass --input id@revision to choose one"
+                    )
+            elif candidates:
+                bound_inputs.extend(candidates)
         reason_parts: list[str] = []
+        reuse_artifacts: list[str] = []
+        for artifact_type in outputs:
+            choices = [
+                f"{record.artifact_id}@{record.revision}"
+                for record in scope_records
+                if record.artifact_type == artifact_type and record.effective_status == "ready"
+            ]
+            if len(choices) > 1:
+                chosen = preferred.get(artifact_type)
+                if chosen in choices:
+                    reuse_artifacts.append(str(chosen))
+                else:
+                    report.blockers.append(
+                        f"multiple ready {artifact_type} artifacts for scope {scope_id}: "
+                        f"{', '.join(sorted(choices))}; pass --input id@revision to choose one"
+                    )
+            elif choices:
+                reuse_artifacts.extend(choices)
+        if reuse_artifacts:
+            reason_parts.append("reuse " + ", ".join(reuse_artifacts))
         if non_ready:
             reason_parts.append("regenerate " + ", ".join(
                 f"{artifact_type} ({status})"
@@ -296,8 +377,15 @@ def build_plan(
         if missing_outputs:
             reason_parts.append("produce missing " + ", ".join(missing_outputs))
         reason = "; ".join(reason_parts) or "complete phase prerequisite"
-        required = tuple(metadata.get("requires", {}).get("all", []))
-        optional = tuple(metadata.get("optional", []))
+        if capability.capability_id not in selected_for_goal:
+            gate = gates[phase_index(capability)]
+            note = f"gate phase {metadata['phase']} before the goal"
+            if gate.get("optional"):
+                note += (
+                    f" (optional: record optional_skip:{metadata['phase']}: "
+                    "or produce its artifacts)"
+                )
+            reason = f"{note}; {reason}" if reason_parts else note
         report.steps.append(
             PlanStep(
                 capability_id=capability.capability_id,
@@ -310,9 +398,27 @@ def build_plan(
                 optional_available=tuple(item for item in optional if item in available),
                 optional_missing=tuple(item for item in optional if item not in available),
                 reason=reason,
+                inputs=tuple(bound_inputs),
                 side_effect=bool(metadata["side_effect"]),
                 action_class=str(metadata["action_class"]),
+                reuse_artifacts=tuple(reuse_artifacts),
             )
         )
         available.update(outputs)
+
+    # An optional phase whose outputs nothing downstream needs can be closed with
+    # an explicit skip note instead of producing the artifact. Say so in the plan,
+    # otherwise a skipped execution looks like a missing obligation.
+    needed_later: set[str] = {goal}
+    for position in range(len(report.steps) - 1, -1, -1):
+        step = report.steps[position]
+        if step.phase in optional_phases and not (set(step.produces) & needed_later):
+            reason = (
+                f"optional phase: record optional_skip:{step.phase}: or produce "
+                f"its artifacts; {step.reason}"
+                if step.reason != "complete phase prerequisite"
+                else f"optional phase: record optional_skip:{step.phase}: or produce its artifacts"
+            )
+            report.steps[position] = replace(step, reason=reason)
+        needed_later.update(step.required)
     return report

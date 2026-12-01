@@ -10,6 +10,15 @@ stage_gate = load_tool("stage_gate")
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class PhaseRuleTests(unittest.TestCase):
+    def test_change_scope_gate_requires_the_knowledge_impact_note(self):
+        rules = stage_gate.load_phase_rules(ROOT)
+        self.assertEqual(
+            rules[("bug-regression", "Change Scope")].get("require_note_prefixes"),
+            ["knowledge_impact:"],
+        )
+
+
 def skill_receipt(skill, phase):
     logical_path = f"skills/{skill}/SKILL.md"
     return {
@@ -23,7 +32,7 @@ def skill_receipt(skill, phase):
 def valid_state(**overrides):
     gate_results_overridden = "gate_results" in overrides
     state = {
-        "schema_version": 3,
+        "schema_version": 5,
         "run_id": "demo",
         "project_id": "shop-platform",
         "tracks": ["storefront"],
@@ -105,7 +114,22 @@ class StageGateTests(unittest.TestCase):
 
     def test_schema_version_must_be_current(self):
         state = valid_state(schema_version=1)
-        self.assertIn("schema_version must be 3", stage_gate.check_state(state))
+        self.assertIn("schema_version must be 5", stage_gate.check_state(state))
+
+    def test_artifact_entry_does_not_require_evidence(self):
+        state = valid_state()
+        state["artifacts"] = [
+            {
+                "id": "OTHER-001",
+                "type": "other",
+                "path": "outputs/shop-platform/other/demo.md",
+                "producer_phase": "Intake",
+                "source_artifacts": [],
+                "validation": {"status": "pending"},
+            }
+        ]
+        errors = stage_gate.check_state(state)
+        self.assertFalse(any("evidence" in error for error in errors), errors)
 
     def test_missing_loaded_skill_fails(self):
         state = valid_state()
@@ -131,9 +155,13 @@ class StageGateTests(unittest.TestCase):
     def test_missing_project_identity_fails(self):
         state = valid_state(project_id="", tracks=[])
         self.assertIn(
-            "run identity requires project_id with tracks",
+            "run identity requires project_id",
             stage_gate.check_state(state),
         )
+
+    def test_run_without_tracks_is_identity_valid(self):
+        state = valid_state(project_id="shop-platform", tracks=[])
+        self.assertEqual(stage_gate.check_state(state), [])
 
     def test_project_defined_release_scope_tracks_are_allowed(self):
         state = valid_state(release_scope_tracks=["storefront", "payments"])
@@ -231,7 +259,13 @@ class StageGateTests(unittest.TestCase):
         state = valid_state(phase="Intake")
         errors = stage_gate.check_state(state, strict_phase=True)
         self.assertIn("phase Intake must declare required skills: requirement-analysis", errors)
-        self.assertIn("phase Intake requires knowledge_plan.status to be resolved (not pending)", errors)
+        self.assertTrue(
+            any(
+                "requires knowledge_plan.status to be one of:" in error
+                for error in errors
+            ),
+            errors,
+        )
         self.assertIn("phase Intake requires intake_input note", errors)
         self.assertIn("phase Intake requires knowledge_used or knowledge_not_applicable note", errors)
 
@@ -291,7 +325,6 @@ class StageGateTests(unittest.TestCase):
                     "path": artifact_path.relative_to(ROOT).as_posix(),
                     "producer_phase": "Requirement Specification",
                     "source_artifacts": [],
-                    "evidence": [],
                     "validation": {"status": "pending"},
                 }
             ]
@@ -350,7 +383,6 @@ class StageGateTests(unittest.TestCase):
                     "path": artifact_rel,
                     "producer_phase": "Regression Plan",
                     "source_artifacts": [],
-                    "evidence": [],
                     "validation": {"status": "pending"},
                 }
             ]
@@ -371,7 +403,6 @@ class StageGateTests(unittest.TestCase):
                     "path": artifact_path.relative_to(ROOT).as_posix(),
                     "producer_phase": "Requirement Specification",
                     "source_artifacts": [],
-                    "evidence": [],
                     "validation": {"status": "pending"},
                 }
             ]
@@ -389,7 +420,6 @@ class StageGateTests(unittest.TestCase):
                 "path": "runs/demo/verification-cases.md",
                 "producer_phase": "Regression Plan",
                 "source_artifacts": [],
-                "evidence": [],
                 "validation": {"status": "pending"},
             }
         ]
@@ -430,7 +460,6 @@ analysis_depth: standard
                     "path": artifact_path.relative_to(ROOT).as_posix(),
                     "producer_phase": "Test Design",
                     "source_artifacts": [],
-                    "evidence": [],
                     "validation": {"status": "pending"},
                 }
             ]
@@ -450,7 +479,6 @@ analysis_depth: standard
                         "path": path,
                         "producer_phase": "Intake",
                         "source_artifacts": [],
-                        "evidence": [],
                         "validation": {"status": "pending"},
                     }
                 ]
@@ -478,7 +506,6 @@ analysis_depth: standard
                 "path": "outputs/shop-platform/regression/demo-regression-plan.md",
                 "producer_phase": "Regression Plan",
                 "source_artifacts": [],
-                "evidence": [],
                 "validation": {"status": "pending"},
             }
         ]
@@ -612,6 +639,335 @@ analysis_depth: standard
 
             self.assertEqual(data["gate_results"][0]["phase"], "Intake")
             self.assertEqual(data["gate_results"][0]["status"], "passed")
+
+
+    def test_artifact_validation_must_match_its_manifest(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "runs/demo/artifacts/REQ-001.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(
+                json.dumps({"status": "draft", "validation": {"status": "pending"}}),
+                encoding="utf-8",
+            )
+            state = {
+                "run_id": "demo",
+                "artifacts": [{"id": "REQ-001", "validation": {"status": "passed"}}],
+            }
+            errors = stage_gate.check_artifact_validation_records(state, repo_root=root)
+            self.assertTrue(any("out of sync" in error for error in errors))
+
+            state["artifacts"][0]["validation"]["status"] = "pending"
+            self.assertEqual(
+                stage_gate.check_artifact_validation_records(state, repo_root=root), []
+            )
+
+            manifest.write_text(
+                json.dumps({"status": "ready", "validation": {"status": "pending"}}),
+                encoding="utf-8",
+            )
+            errors = stage_gate.check_artifact_validation_records(state, repo_root=root)
+            self.assertTrue(any("ready but its validation" in error for error in errors))
+
+    def test_passing_gate_records_validation_in_state_and_manifest(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "runs/demo"
+            (run_dir / "artifacts").mkdir(parents=True)
+            content = root / "outputs/demo/feature/intake-notes.md"
+            content.parent.mkdir(parents=True)
+            content.write_text("# Intake\n", encoding="utf-8")
+            manifest = run_dir / "artifacts/INTAKE-001.json"
+            manifest.write_text(
+                json.dumps({"status": "draft", "validation": {"status": "pending"}}),
+                encoding="utf-8",
+            )
+            path = run_dir / "state.json"
+            state = {
+                "schema_version": 5,
+                "run_id": "demo",
+                "entry": "feature-quality",
+                "phase": "Intake",
+                "artifacts": [
+                    {
+                        "id": "INTAKE-001",
+                        "path": "outputs/demo/feature/intake-notes.md",
+                        "producer_phase": "Intake",
+                        "validation": {"status": "pending"},
+                    }
+                ],
+                "gate_results": [],
+            }
+            path.write_text(json.dumps(state), encoding="utf-8")
+
+            stage_gate.write_gate_result(path, state, [], promote_artifacts=True)
+
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["artifacts"][0]["validation"]["status"], "passed")
+            record = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual(record["status"], "draft")
+            self.assertEqual(record["validation"]["status"], "passed")
+            self.assertNotIn("content_sha256", record)
+            self.assertEqual(
+                stage_gate.check_artifact_validation_records(data, repo_root=root), []
+            )
+
+    def test_failing_gate_leaves_validation_pending(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "runs/demo"
+            (run_dir / "artifacts").mkdir(parents=True)
+            manifest = run_dir / "artifacts/INTAKE-001.json"
+            manifest.write_text(
+                json.dumps({"status": "draft", "validation": {"status": "pending"}}),
+                encoding="utf-8",
+            )
+            path = run_dir / "state.json"
+            state = {
+                "schema_version": 5,
+                "run_id": "demo",
+                "entry": "feature-quality",
+                "phase": "Intake",
+                "artifacts": [
+                    {
+                        "id": "INTAKE-001",
+                        "path": "outputs/demo/feature/intake-notes.md",
+                        "producer_phase": "Intake",
+                        "validation": {"status": "pending"},
+                    }
+                ],
+                "gate_results": [],
+            }
+            path.write_text(json.dumps(state), encoding="utf-8")
+
+            stage_gate.write_gate_result(
+                path, state, ["something is missing"], promote_artifacts=True
+            )
+
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["artifacts"][0]["validation"]["status"], "pending")
+            record = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual(record["status"], "draft")
+            self.assertEqual(data["events"][-1]["type"], "gate")
+            self.assertEqual(data["events"][-1]["status"], "failed")
+            self.assertIn("something is missing", data["events"][-1]["details"])
+
+
+
+class ArtifactPathTests(unittest.TestCase):
+    def test_artifact_path_must_resolve_under_the_artifacts_root(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = {
+                "artifacts": [
+                    {
+                        "id": "RISK-001",
+                        "type": "risk_analysis",
+                        "path": "elsewhere/risk.md",
+                    }
+                ]
+            }
+            profile = {"artifacts": {"root": "products/sample"}}
+            errors = stage_gate.check_templated_artifacts(
+                state, repo_root=root, profile=profile
+            )
+            self.assertTrue(
+                any(
+                    "artifact RISK-001 path must resolve under products/sample/" in error
+                    for error in errors
+                ),
+                errors,
+            )
+
+
+class ProfileRootTests(unittest.TestCase):
+    def test_knowledge_and_artifact_roots_follow_the_profile(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            knowledge = root / "product-knowledge" / "sample"
+            knowledge.mkdir(parents=True)
+            (knowledge / "notes.md").write_text("# Notes\n", encoding="utf-8")
+            artifact = root / "products" / "sample" / "risk.md"
+            artifact.parent.mkdir(parents=True)
+            artifact.write_text("# Risk\n", encoding="utf-8")
+            state = {
+                "knowledge_used": [{"path": "product-knowledge/sample/notes.md"}],
+                "artifacts": [{"id": "RISK-001", "path": "products/sample/risk.md"}],
+            }
+            profile = {
+                "knowledge": {"root": "product-knowledge/sample"},
+                "artifacts": {"root": "products/sample"},
+            }
+
+            default_errors = stage_gate.check_global_state(state, repo_root=root)
+            self.assertTrue(
+                any("knowledge_used path must be under" in error for error in default_errors)
+            )
+            self.assertTrue(
+                any("invalid output path" in error for error in default_errors)
+            )
+
+            profile_errors = stage_gate.check_global_state(
+                state, repo_root=root, profile=profile
+            )
+            self.assertFalse(
+                any("knowledge_used path must be under" in error for error in profile_errors)
+            )
+            self.assertFalse(
+                any("invalid output path" in error for error in profile_errors)
+            )
+
+class P1GuardTests(unittest.TestCase):
+    def test_failing_gate_records_failed_validation(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "runs/demo"
+            (run_dir / "artifacts").mkdir(parents=True)
+            manifest = run_dir / "artifacts/INTAKE-001.json"
+            manifest.write_text(
+                json.dumps({"status": "draft", "validation": {"status": "pending"}}),
+                encoding="utf-8",
+            )
+            path = run_dir / "state.json"
+            state = {
+                "schema_version": 5,
+                "run_id": "demo",
+                "entry": "feature-quality",
+                "phase": "Intake",
+                "artifacts": [
+                    {
+                        "id": "INTAKE-001",
+                        "path": "outputs/demo/feature/intake-notes.md",
+                        "producer_phase": "Intake",
+                        "validation": {"status": "pending"},
+                    }
+                ],
+                "gate_results": [],
+            }
+            path.write_text(json.dumps(state), encoding="utf-8")
+
+            stage_gate.write_gate_result(
+                path,
+                state,
+                [
+                    "artifact INTAKE-001 template validation: missing section",
+                    "artifact OTHER-001 has a problem",
+                ],
+                promote_artifacts=True,
+                repo_root=root,
+            )
+
+            record = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual(record["validation"]["status"], "failed")
+            self.assertEqual(len(record["validation"]["errors"]), 1)
+            self.assertIn("missing section", record["validation"]["errors"][0])
+            self.assertEqual(
+                state["artifacts"][0]["validation"]["status"], "failed"
+            )
+            self.assertIn("missing section", state["artifacts"][0]["validation"]["details"])
+
+    def test_plan_and_capability_must_match_the_phase(self) -> None:
+        plan = [
+            {"capability_id": "bug-intake", "phase": "Bug Intake", "produces": []},
+            {"capability_id": "bug-regression-report", "phase": "Regression Report", "produces": ["regression_report"]},
+        ]
+        errors = stage_gate.check_planned_route(
+            {"plan": plan, "current_capability": "bug-execution-record"}, "Bug Intake"
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("not part of the recorded plan", errors[0])
+
+        errors = stage_gate.check_planned_route(
+            {"plan": plan, "current_capability": "bug-intake"}, "Regression Report"
+        )
+        self.assertEqual(errors, [])
+
+        errors = stage_gate.check_planned_route(
+            {"plan": plan, "current_capability": "bug-intake"}, "Execution"
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("Execution is not part of the recorded plan", errors[0])
+
+        self.assertEqual(stage_gate.check_planned_route({}, "Intake"), [])
+
+    def test_state_outside_runs_requires_an_explicit_root(self) -> None:
+        import subprocess
+        import sys
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            path.write_text(json.dumps({"schema_version": 5}), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "tools/stage_gate.py"), "--state", str(path), "--no-write"],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("--root", result.stdout)
+
+    def test_workspace_state_resolves_to_the_repository_root(self) -> None:
+        path = ROOT / "outputs" / "shop-platform" / "runs" / "demo" / "state.json"
+        self.assertEqual(stage_gate._repo_root_from_state_path(path), ROOT)
+        self.assertEqual(
+            stage_gate.repo_root_for_gate(path, "/tmp/explicit-root"),
+            Path("/tmp/explicit-root").resolve(),
+        )
+
+    def test_phase_flag_does_not_move_the_run(self) -> None:
+        import subprocess
+        import sys
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "runs" / "demo" / "state.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                json.dumps({"schema_version": 5, "run_id": "demo", "entry": "feature-quality", "phase": "Intake"}),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools/stage_gate.py"),
+                    "--state",
+                    str(path),
+                    "--phase",
+                    "Risk Analysis",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("would move the run", result.stdout)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["phase"], "Intake")
+
+    def test_package_import_does_not_load_tools_as_top_level_modules(self) -> None:
+        import subprocess
+        import sys
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import tools.stage_gate, sys; assert 'paths' not in sys.modules, sorted(sys.modules)",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_broken_builtin_workflows_report_instead_of_raising(self) -> None:
+        from helpers import load_tool
+
+        phases = load_tool("phases")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(ROOT / "workflows", root / "workflows")
+            first_phase = sorted((root / "workflows/feature-quality/phases").glob("*.md"))[0]
+            first_phase.unlink()
+            records, message = phases._safe_workflow_records(root)
+        self.assertEqual(records, {})
+        self.assertIn("invalid workflow registry", message)
 
 
 if __name__ == "__main__":

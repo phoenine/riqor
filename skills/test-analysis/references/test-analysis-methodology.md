@@ -398,6 +398,19 @@ Use explicit gaps instead of inventing behavior:
 Write these as `Open Question` or `Coverage Gap`, and let the workflow decide
 whether to ask the user, inspect more source, or defer coverage.
 
+上游 D-###（实现差异）被用户裁决后，测试点是裁决的第一落点：「体现在测试
+点中」→ 新增 TP 并同步两张映射表；「都需要验证」→ 新增 TP 且改写对应
+覆盖缺口为「已定必验、仅剩环境依赖」；裁决与旧缺口措辞矛盾时改写而非
+并存（例如旧写「传输维度待确认」、裁决为都需验证 → 缺口改为环境依赖）。
+新增 TP 后重跑 validate + traceability_lint——TP-ID 进入映射表但未定义会
+dangling。
+
+执行阶段确认的现网拓扑也落在测试点文档（用户要求的落点）：在「摘要」后
+新增「现网执行拓扑」章节——文本链路图（逐跳组件、镜像 tag、端口、队列名、
+流量规模）+ 逐跳实测细节 + 双环境的切换机制 + 当前断点。逐条用例的环境
+判断都引用它，保持「权威口径以文本图为准」；判错环境（如把双环境当残留）
+被用户纠正时改写该段，不要散落各用例备注。
+
 ## 12. Traceability Lint
 
 Test Points are the authoritative coverage artifact between analysis and case

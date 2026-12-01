@@ -14,7 +14,7 @@ before any asset is written or any external tool is executed.
 Phase documents are lazy-loaded per turn:
 
 ```bash
-python3 tools/phase_doc.py --entry <entry> --phase "<phase>"
+python -m tools.phase_doc --entry <entry> --phase "<phase>"
 ```
 
 ## Skill Index

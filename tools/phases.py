@@ -28,7 +28,35 @@ def _workflow_records(root: Path) -> dict:
     return registry.records
 
 
-_BUILTIN_WORKFLOWS = _workflow_records(AGENT_NEXT_ROOT)
+def _safe_workflow_records(root: Path) -> tuple[dict, str]:
+    """Load the built-in workflows without breaking every command at import.
+
+    A malformed phase document must surface as a reportable error; a traceback
+    raised while importing this module would take `doctor` down with it.
+    """
+
+    try:
+        return _workflow_records(root), ""
+    except (WorkflowRegistryError, OSError, ValueError) as exc:
+        return {}, str(exc)
+
+
+def _collapse_whitespace(value: str) -> str:
+    return " ".join(value.split())
+
+
+def phase_aliases(records: dict) -> dict[tuple[str, str], str]:
+    """Map ``(workflow id, alias)`` to the canonical phase declared in the pack."""
+
+    found: dict[tuple[str, str], str] = {}
+    for workflow_id, record in records.items():
+        for phase in record.phases:
+            for alias in phase.aliases:
+                found[(workflow_id, _collapse_whitespace(alias).lower())] = phase.name
+    return found
+
+
+_BUILTIN_WORKFLOWS, WORKFLOW_REGISTRY_ERROR = _safe_workflow_records(AGENT_NEXT_ROOT)
 CANONICAL_PHASES: dict[str, tuple[str, ...]] = {
     workflow_id: tuple(phase.name for phase in record.phases)
     for workflow_id, record in _BUILTIN_WORKFLOWS.items()
@@ -36,18 +64,12 @@ CANONICAL_PHASES: dict[str, tuple[str, ...]] = {
 
 WORKFLOW_ENTRIES: tuple[str, ...] = tuple(CANONICAL_PHASES.keys())
 
-# Entry-scoped aliases for common drift (lowercase keys).
-PHASE_ALIASES: dict[tuple[str, str], str] = {
-    ("release-acceptance", "post-release observation"): "Optional Post-release Observation",
-}
+# Built from each workflow pack's ``aliases`` list. Core does not name workflows.
+PHASE_ALIASES: dict[tuple[str, str], str] = phase_aliases(_BUILTIN_WORKFLOWS)
 
 ALL_CANONICAL_PHASES: tuple[str, ...] = tuple(
     phase for phases in CANONICAL_PHASES.values() for phase in phases
 )
-
-
-def _collapse_whitespace(value: str) -> str:
-    return " ".join(value.split())
 
 
 def workflow_readme_path(entry: str, *, root: Path | None = None) -> str:
@@ -72,30 +94,60 @@ def list_phase_doc_paths(entry: str, *, root: Path | None = None) -> list[tuple[
     return [(phase.name, f"workflows/{entry}/{phase.document}") for phase in record.phases]
 
 
+def phase_tables(
+    root: Path,
+) -> tuple[dict[str, tuple[str, ...]], dict[tuple[str, str], str]]:
+    """Canonical phase names and aliases, loaded once per command."""
+
+    records = _workflow_records(root)
+    canonical = {
+        workflow_id: tuple(item.name for item in record.phases)
+        for workflow_id, record in records.items()
+    }
+    return canonical, phase_aliases(records)
+
+
+def normalize_phase_in(
+    phase: str,
+    entry: str | None = None,
+    *,
+    canonical_phases: dict[str, tuple[str, ...]],
+    aliases: dict[tuple[str, str], str] | None = None,
+) -> str:
+    """Normalize against tables already loaded by ``phase_tables``."""
+
+    return _normalize_phase(phase, entry, canonical_phases, aliases)
+
+
 def normalize_phase(
     phase: str, entry: str | None = None, *, root: Path | None = None
 ) -> str:
     """Return the canonical phase name when entry is known; otherwise best effort."""
     canonical_phases = CANONICAL_PHASES
+    aliases = PHASE_ALIASES
     if root is not None:
+        records = _workflow_records(root)
         canonical_phases = {
             workflow_id: tuple(item.name for item in record.phases)
-            for workflow_id, record in _workflow_records(root).items()
+            for workflow_id, record in records.items()
         }
-    return _normalize_phase(phase, entry, canonical_phases)
+        aliases = phase_aliases(records)
+    return _normalize_phase(phase, entry, canonical_phases, aliases)
 
 
 def _normalize_phase(
     phase: str,
     entry: str | None,
     canonical_phases: dict[str, tuple[str, ...]],
+    aliases: dict[tuple[str, str], str] | None = None,
 ) -> str:
+    aliases = PHASE_ALIASES if aliases is None else aliases
     trimmed = _collapse_whitespace(phase)
     if not trimmed:
         return trimmed
     if entry and entry in canonical_phases:
         lowered = trimmed.lower()
-        alias = PHASE_ALIASES.get((entry, lowered))
+        alias = aliases.get((entry, lowered))
         if alias:
             return alias
         for canonical in canonical_phases[entry]:
@@ -104,7 +156,7 @@ def _normalize_phase(
         return trimmed
 
     lowered = trimmed.lower()
-    alias_matches = {PHASE_ALIASES[key] for key in PHASE_ALIASES if key[1] == lowered}
+    alias_matches = {aliases[key] for key in aliases if key[1] == lowered}
     if len(alias_matches) == 1:
         return next(iter(alias_matches))
 
@@ -112,7 +164,13 @@ def _normalize_phase(
     if len(case_matches) == 1:
         return case_matches[0]
 
-    return PHASE_ALIASES.get(("feature-quality", lowered), trimmed)
+    # Without a workflow entry, an alias is still a useful hint: keep it when
+    # every workflow that declares it agrees on one name, and otherwise leave
+    # the raw text for the phase gate to reject. Never assume one workflow.
+    alias_fallbacks = {alias for (_workflow, key), alias in aliases.items() if key == lowered}
+    if len(alias_fallbacks) == 1:
+        return next(iter(alias_fallbacks))
+    return trimmed
 
 
 def phase_validation_error(
@@ -124,18 +182,21 @@ def phase_validation_error(
 ) -> str | None:
     if not phase:
         return "required non-empty string"
+    aliases = PHASE_ALIASES
     if registered_phases is not None and entry is not None:
         canonical_phases = {entry: registered_phases}
     elif root is not None:
+        records = _workflow_records(root)
         canonical_phases = {
             workflow_id: tuple(item.name for item in record.phases)
-            for workflow_id, record in _workflow_records(root).items()
+            for workflow_id, record in records.items()
         }
+        aliases = phase_aliases(records)
     else:
         canonical_phases = CANONICAL_PHASES
     if entry not in canonical_phases:
         return f"cannot be validated because entry {entry!r} is not registered"
-    normalized = _normalize_phase(phase, entry, canonical_phases)
+    normalized = _normalize_phase(phase, entry, canonical_phases, aliases)
     if normalized not in canonical_phases[entry]:
         allowed = ", ".join(canonical_phases[entry])
         return f"must be one of: {allowed}"

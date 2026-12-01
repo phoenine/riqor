@@ -1,0 +1,13 @@
+schema_version: 1
+id: feature-bug-report
+title: Draft or register bug reports from execution findings
+workflow: feature-quality
+phase: Optional Bug Report
+requires:
+  all: [execution_record]
+optional: [run_summary]
+produces: [bug_report]
+side_effect: false
+action_class: local_write
+skill: reporting
+template: bug-report

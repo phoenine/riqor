@@ -54,6 +54,7 @@ Before finalizing a `test_cases` or `coverage_match` artifact, check:
 - Every required equivalence class has a representative value or recorded gap.
 - Every required boundary region has representative data or recorded gap.
 - Every selected combination has an executable instance or recorded gap.
+- Every changed 口径 has all of its reuse entry points enumerated (see §8).
 - Every newly generated TC follows the coverage authority rule above.
 - Duplicate cases are merged or justified.
 
@@ -69,6 +70,13 @@ Keep it only when one of these applies:
 - Evidence shows a real coverage gap that should return to Test Analysis.
 
 Otherwise remove it or mark it as duplicate / invalid coverage.
+
+For a bug-regression case: write the expected result as the FIXED behaviour (it
+fails before the fix and turns green after it, with no rewrite), cite the bug id
+in 备注 instead of the assertion basis, and anchor 断言依据 to the existing
+requirement / business rule the bug violated. Do not mint a new RISK just to host
+a case — an id that only exists because a bug was found is a dangling reference
+waiting to block the gate.
 
 ## 5. Coverage Gap Format
 
@@ -111,3 +119,33 @@ items in `## 覆盖缺口`.
 
 For `coverage_match`, fill the upstream Test Points / Coverage Gaps section and
 map each item to existing manual cases, automation, supplement action, or gap.
+
+## 8. 口径复用面枚举（新增或变更一个计算口径时必做）
+
+When a change introduces or alters a 口径 — a date/time conversion, a period
+bucketing, a sample basis (mean vs median), a window boundary — the same 口径 is
+usually reused by several entry points. Enumerate them BEFORE writing cases and
+give each entry point at least one assertion; asserting one entry point proves
+only that one path.
+
+| Entry point | What to enumerate and assert |
+|---|---|
+| 主视图 | 控件取值 → 发出的请求参数 |
+| 子视图 / 详情 | 同一口径是否在此复用，是否也有同类控件 |
+| 钻取 / 下钻 | 点选数据点后的二级请求参数与实际返回 |
+| 导出 / 二次呈现 | 落盘或复制出去的内容里同一字段的取值 |
+| 下游窗口语义 | 该参数交给下游接口后的真实区间（含不含目标日 / 目标 bucket） |
+
+Two rules follow from this:
+
+- **参数形状不等于语义。** Asserting that a request parameter equals some time
+  string or enum proves only front-end self-consistency. Replay that exact
+  parameter against the downstream endpoint and assert the RESULT covers the
+  object under test (the entity exists in that window, the clicked day is inside
+  the interval, the bucket is hit). Two independent self-consistent assertions
+  can both pass while the 口径 as a whole is shifted one unit — each side
+  verifies itself and nobody verifies the seam.
+- **不要在范围说明 / 执行提示里整类豁免控件。** A line like 「这些过滤与本例无关，
+  不追溯其正确性」 removes a whole control class from view. Exempt a single
+  assertion instead (e.g. 「行数只与界面可见行一致」) and point explicitly at the
+  case that does verify that state.

@@ -18,6 +18,28 @@ class PhaseNamingTests(unittest.TestCase):
     def test_normalize_bug_intake_alias(self):
         self.assertEqual(phases.normalize_phase("bug intake", "bug-regression"), "Bug Intake")
 
+    def test_declared_alias_resolves_within_its_workflow(self):
+        self.assertEqual(
+            phases.normalize_phase("post-release observation", "release-acceptance"),
+            "Optional Post-release Observation",
+        )
+        self.assertEqual(
+            phases.normalize_phase("  Post-Release   Observation ", "release-acceptance"),
+            "Optional Post-release Observation",
+        )
+
+    def test_alias_does_not_leak_into_another_workflow(self):
+        self.assertEqual(
+            phases.normalize_phase("post-release observation", "feature-quality"),
+            "post-release observation",
+        )
+
+    def test_unknown_alias_is_not_guessed(self):
+        self.assertEqual(
+            phases.normalize_phase("last release check", "release-acceptance"),
+            "last release check",
+        )
+
     def test_validation_rejects_unknown_phase(self):
         self.assertEqual(
             phases.phase_validation_error("feature-quality", "Mystery Phase"),

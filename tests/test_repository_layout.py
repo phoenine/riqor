@@ -10,9 +10,8 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 class RepositoryLayoutTests(unittest.TestCase):
     def test_design_directories_exist(self) -> None:
         expected = (
-            "config/projects",
+            "config",
             "docs",
-            "knowledge",
             "workflows/feature-quality",
             "workflows/bug-regression",
             "workflows/release-acceptance",
@@ -20,11 +19,7 @@ class RepositoryLayoutTests(unittest.TestCase):
             "templates",
             "schemas",
             "tools",
-            "repositories/product",
-            "repositories/automation",
-            "repositories/tools",
             "outputs",
-            "runs",
             "tests",
         )
         missing = [path for path in expected if not (REPOSITORY_ROOT / path).is_dir()]

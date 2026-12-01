@@ -10,8 +10,11 @@ import sys
 from pathlib import Path
 from typing import Any, Iterable
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from paths import AGENT_NEXT_ROOT, resolve_managed_repo_path, resolve_repo_path  # noqa: E402
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from paths import AGENT_NEXT_ROOT, resolve_managed_repo_path, resolve_repo_path  # noqa: E402
+else:
+    from .paths import AGENT_NEXT_ROOT, resolve_managed_repo_path, resolve_repo_path
 
 
 INTERNAL_ID_RE = re.compile(
@@ -115,10 +118,13 @@ def extract_definitions(text: str, artifact_type: str) -> list[tuple[str, int]]:
 
     table_pattern = TABLE_DEFINITION_PATTERNS.get(artifact_type)
     if table_pattern:
-        definitions.extend(
-            (match.group(1), _line_number(text, match.start()))
-            for match in table_pattern.finditer(text)
-        )
+        # A traceability table cites identifiers; it does not define them again.
+        # Only that section is excluded: ``来源覆盖`` legitimately defines AUTO IDs.
+        reference_ranges = _section_ranges(text, ("可追溯关系",))
+        for match in table_pattern.finditer(text):
+            if any(start <= match.start() < end for start, end in reference_ranges):
+                continue
+            definitions.append((match.group(1), _line_number(text, match.start())))
 
     if artifact_type == "test_points":
         for start, end in _section_ranges(text, ("测试点列表",)):

@@ -8,6 +8,8 @@ import sys
 from argparse import Namespace
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools"
 
@@ -73,3 +75,48 @@ def write_template_artifact(
             )
     path.write_text(content + "\nCompleted artifact content.\n", encoding="utf-8")
     return path
+
+
+def run_state_path(root, run_id):
+    """Resolve a run's state file in either layout (project workspace or legacy)."""
+
+    from tools.paths import resolve_run_dir
+
+    path = resolve_run_dir(root, run_id)
+    if path is None:
+        raise AssertionError(f"run {run_id} does not exist under {root}")
+    return path / "state.json"
+
+
+def seed_automation_repository(
+    root: Path,
+    project_id: str,
+    *,
+    suffix: str = "api-test",
+    capability: str = "api",
+    integration: str = "api_automation",
+    skill: str = "pytest-yaml-api",
+) -> dict:
+    """Declare an automation repository in a profile the way a user would.
+
+    The preset shortcut was removed so that project knowledge lives only in the
+    profile; this helper keeps the tests that need one reading like that.
+    """
+    profile_path = Path(root) / "config" / f"{project_id}.yaml"
+    profile = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
+    repository_id = f"{project_id}-{suffix}"
+    profile["repositories"]["automation"].append(
+        {
+            "id": repository_id,
+            "path": f"outputs/{project_id}/repositories/automation/{repository_id}",
+            "capabilities": [capability],
+        }
+    )
+    profile.setdefault("integrations", {})[integration] = {
+        "skill": skill,
+        "config": {"runtime_url": "https://example.invalid/automation.git", "runtime_revision": "957edc6672ef18d3c06fb5b34f3089fcf548640c"},
+    }
+    profile_path.write_text(
+        yaml.safe_dump(profile, sort_keys=False, allow_unicode=True), encoding="utf-8"
+    )
+    return profile

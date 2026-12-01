@@ -52,6 +52,40 @@ class RunStateTests(unittest.TestCase):
                 ["Intake", "Requirement Specification"],
             )
 
+    def _args(self, runs_root: Path, **overrides):
+        values = dict(
+            run_id="demo", runs_root=runs_root, project_id=None, track=[],
+            release_scope_track=[], entry="feature-quality", workflow=None, phase=None,
+            required_skill=[], loaded_skill=[], skill_receipt=[], required_env=[],
+            checked_env=[], target=None, repository=[], repository_evidence=[],
+            knowledge_used=[], knowledge_plan_status=None, knowledge_plan_summary=None,
+            knowledge_plan_evidence=[], knowledge_plan_confirmed_by=None,
+            knowledge_plan_confirmed_at=None, knowledge_proposed_update=[],
+            confirmation=[], trace=[], gate_result=[], note=[],
+        )
+        values.update(overrides)
+        return Namespace(**values)
+
+    def test_refuses_to_move_a_run_to_another_project(self):
+        with TemporaryDirectory() as tmp:
+            runs_root = Path(tmp)
+            run_state.update_state(self._args(runs_root, project_id="sample-project"))
+
+            with self.assertRaisesRegex(ValueError, "belongs to project sample-project"):
+                run_state.update_state(self._args(runs_root, project_id="other-project"))
+
+    def test_repository_evidence_is_idempotent(self):
+        with TemporaryDirectory() as tmp:
+            runs_root = Path(tmp)
+            evidence = ["repo=dev,evidence_type=commit,reference=abc"]
+            run_state.update_state(self._args(runs_root, repository_evidence=evidence))
+            data = json.loads(
+                run_state.update_state(self._args(runs_root, repository_evidence=evidence)).read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(len(data["repository_evidence"]), 1)
+
     def test_create_generic_project_track_state(self):
         with TemporaryDirectory() as tmp:
             args = Namespace(
@@ -112,7 +146,7 @@ class RunStateTests(unittest.TestCase):
             path = run_state.update_state(args)
             data = json.loads(path.read_text())
 
-            self.assertEqual(data["schema_version"], 3)
+            self.assertEqual(data["schema_version"], 5)
             self.assertEqual(data["run_id"], "demo")
             self.assertEqual(data["project_id"], "shop-platform")
             self.assertEqual(data["tracks"], ["storefront"])
@@ -329,6 +363,56 @@ class RunStateTests(unittest.TestCase):
 
             self.assertEqual(data["knowledge_plan"]["status"], "proposed")
             self.assertEqual(data["knowledge_proposed_updates"][0]["summary"], "新增术语")
+
+    def test_list_fields_split_on_pipe(self):
+        record = run_state.parse_kv_record(
+            "repo=shop,evidence_type=commit,reference=abc,supports=R1|R2",
+            required=["repo", "evidence_type"],
+        )
+        self.assertEqual(record["supports"], ["R1", "R2"])
+
+    def test_comma_separated_list_value_says_to_use_a_pipe(self):
+        with self.assertRaisesRegex(ValueError, "separate its values with '\\|'"):
+            run_state.parse_kv_record("repo=shop,evidence_type=commit,supports=R1,R2")
+
+    def test_unknown_key_still_reports_the_plain_parse_error(self):
+        with self.assertRaisesRegex(ValueError, "expected key=value segment"):
+            run_state.parse_kv_record("repo=shop,R2")
+
+    def test_run_id_cannot_escape_the_runs_directory(self):
+        with TemporaryDirectory() as tmp:
+            args = Namespace(
+                run_id="../../escaped",
+                runs_root=Path(tmp),
+                project_id=None,
+                track=[],
+                release_scope_track=[],
+                entry=None,
+                workflow=None,
+                phase=None,
+                required_skill=[],
+                loaded_skill=[],
+                skill_receipt=[],
+                required_env=[],
+                checked_env=[],
+                target=None,
+                repository=[],
+                repository_evidence=[],
+                knowledge_used=[],
+                knowledge_plan_status=None,
+                knowledge_plan_summary=None,
+                knowledge_plan_evidence=[],
+                knowledge_plan_confirmed_by=None,
+                knowledge_plan_confirmed_at=None,
+                knowledge_proposed_update=[],
+                confirmation=[],
+                trace=[],
+                gate_result=[],
+                note=[],
+            )
+            with self.assertRaisesRegex(ValueError, "safe single path segment"):
+                run_state.update_state(args)
+            self.assertFalse((Path(tmp).parent.parent / "escaped").exists())
 
 
 if __name__ == "__main__":

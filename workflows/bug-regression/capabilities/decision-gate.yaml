@@ -1,0 +1,9 @@
+schema_version: 1
+id: bug-decision-gate
+title: Select the regression path
+workflow: bug-regression
+phase: Decision Gate
+produces: []
+skill: test-case-design
+side_effect: false
+action_class: local_write

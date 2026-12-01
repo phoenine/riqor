@@ -8,13 +8,18 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from artifact_frontmatter import (  # noqa: E402
-    UNRESOLVED_PLACEHOLDER_RE,
-    validate_test_cases_template_body,
-)
-from parse_markdown_cases import parse_markdown_case_file  # noqa: E402
-from paths import resolve_repo_path  # noqa: E402
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from artifact_frontmatter import (  # noqa: E402
+        UNRESOLVED_PLACEHOLDER_RE,
+        validate_test_cases_template_body,
+    )
+    from parse_markdown_cases import parse_markdown_case_file  # noqa: E402
+    from paths import resolve_repo_path  # noqa: E402
+else:
+    from .artifact_frontmatter import UNRESOLVED_PLACEHOLDER_RE, validate_test_cases_template_body
+    from .parse_markdown_cases import parse_markdown_case_file
+    from .paths import resolve_repo_path
 
 CASE_RULES_PATH = "skills/test-case-design/references/case-writing-rules.md"
 COVERAGE_REVIEW_RULES_PATH = "skills/test-case-design/references/coverage-review-rules.md"
@@ -34,7 +39,6 @@ def validate_test_case_file(
     path: Path,
     *,
     source_root: Path | None = None,
-    expected_artifact_id: str | None = None,
 ) -> list[str]:
     errors: list[str] = []
     if not path.exists():
@@ -95,7 +99,6 @@ def _check_title_quality(title: str) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case-file", type=Path, required=True)
-    parser.add_argument("--artifact-id", default=None, help="Optional state artifact id to cross-check.")
     parser.add_argument(
         "--source-root",
         type=Path,
@@ -107,7 +110,6 @@ def main() -> int:
     errors = validate_test_case_file(
         case_file,
         source_root=args.source_root,
-        expected_artifact_id=args.artifact_id,
     )
     if errors:
         print("FAILED")

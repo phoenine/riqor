@@ -1,12 +1,20 @@
-# {{project_name}} knowledge gaps
+# {{project_name}} 知识缺口
 
-Current status: {{gaps_summary}}
+当前状态：{{gaps_summary}}
 
-## Open gaps
+本文件记录「还没确认、但会影响实现或验收」的知识缺口。缺口不写进正文页；关闭时把
+结论写进对应正文页，再从这里删掉该条。
 
-- Product goals and non-goals have not been confirmed.
-- Business terminology has not been confirmed.
-- Product and automation repositories have not been connected.
-- Interfaces and data models have not been confirmed.
-- Test strategy and environment constraints have not been confirmed.
+## 待确认
 
+- 产品目标与非目标尚未确认。
+- 业务术语与业务域划分尚未确认（先替换 `domains/general/` 示例域）。
+- 产品仓库与自动化仓库尚未接入。
+- 对外接口与数据模型尚未确认。
+- 测试策略与环境约束尚未确认。
+
+## 关闭一条缺口时
+
+1. 在 `domains/<domain>/<slug>.md` 写正文页，`sources` 带 `locator` + `revision`。
+2. 在本文件删掉对应条目，并在页面「边界」段保留仍未覆盖的部分。
+3. 更新该页 `last_verified`，重新生成 `backlinks.md`。

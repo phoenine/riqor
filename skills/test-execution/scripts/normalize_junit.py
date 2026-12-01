@@ -202,6 +202,16 @@ def render_record(results: list[dict[str, Any]], metadata: dict[str, str]) -> st
     summary = " / ".join(f"{key}={counts.get(key, 0)}" for key in (
         "passed", "failed", "blocked", "skipped", "not_run", "infrastructure_error"
     ))
+    scope_rows = "\n".join(
+        f"| {_cell(result['id'])} | {_cell(result['title'])} | automation | JUnit 规范化 |"
+        for result in results
+    )
+    result_rows = "\n".join(
+        f"| {_cell(result['id'])} | {result['status']} | {_cell(result['evidence'])} | {_cell(result['detail'])} |"
+        for result in results
+        if result["status"] != "passed"
+    ) or "| none | none | none | 全部通过 |"
+    attached = sum(1 for result in results if result["executions"])
     return f"""# 执行记录
 
 ## 摘要
@@ -219,31 +229,45 @@ def render_record(results: list[dict[str, Any]], metadata: dict[str, str]) -> st
 
 ## 执行范围
 
+| ID | 标题 | 类型 | 口径 |
+|---|---|---|---|
+{scope_rows}
+
+### 用例级结果
+
 | AUTO ID | 标题 | TC | TP | Upstream | 结果 | Executions | 证据 | 备注 |
 |---|---|---|---|---|---|---|---|---|
 {chr(10).join(rows)}
 
+## Release Tracks
+
+| Track | 执行范围 | 结果摘要 |
+|---|---|---|
+| shared | {len(results)} case(s) | {summary} |
+
 ## 自动化执行计划
 
-| Repository | Revision | Command | Target Environment | Status |
-|---|---|---|---|---|
-| {_cell(metadata['repository'])} | {_cell(metadata['revision'])} | {_cell(metadata['command'])} | {_cell(metadata['environment'])} | completed |
+| Target | Repository | Branch | Cases / Selector | Command | Target Environment | Report / Artifacts | Status |
+|---|---|---|---|---|---|---|---|
+| API | {_cell(metadata['repository'])} | — | {attached} case(s) with JUnit | {_cell(metadata['command'])} | {_cell(metadata['environment'])} | JUnit XML | {metadata['exit_code']} |
 
 ## 自动化未执行项
 
 见执行范围中 `not_run`、`blocked` 和 `skipped` 行。
 
-## 覆盖缺口与未执行范围
-
-不得将 `blocked`、`skipped`、`not_run` 或 `infrastructure_error` 计为通过。
-
 ## 执行结果
 
-结果以“执行范围”的规范化状态和 JUnit 证据为准。
+| ID | 结果 | 证据 | 备注 |
+|---|---|---|---|
+{result_rows}
 
 ## 阻塞与跳过
 
 见执行范围中的状态与备注。
+
+## 覆盖缺口与未执行范围
+
+不得将 `blocked`、`skipped`、`not_run` 或 `infrastructure_error` 计为通过。
 
 ## 发现问题
 

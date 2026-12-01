@@ -22,7 +22,7 @@ include = ["tools*", "config*", "schemas*", "skills*", "templates*", "workflows*
 namespaces = true
 
 [tool.setuptools.package-data]
-config = ["*.yaml"]
+config = ["project.example.yaml"]
 schemas = ["*.json"]
 skills = ["**/*.md", "**/*.yaml", "**/*.py", "**/*.tmpl"]
 templates = ["**/*.tmpl"]

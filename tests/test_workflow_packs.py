@@ -42,7 +42,7 @@ def write_input(root: Path, artifact_id: str, artifact_type: str, scope: str) ->
         "evidence": [],
         "validation": {"status": "passed"},
     }
-    record = root / "runs" / artifact_id / "artifacts" / f"{artifact_id}.json"
+    record = root / "outputs/sample-project/runs" / artifact_id / "artifacts" / f"{artifact_id}.json"
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps(metadata), encoding="utf-8")
 
@@ -59,8 +59,12 @@ class WorkflowPackTests(unittest.TestCase):
                 registry=load_capabilities(ROOT, "bug-regression"),
             )
             self.assertEqual(report.blockers, [])
-            self.assertEqual(len(report.steps), 7)
+            self.assertEqual(len(report.steps), 8)
             self.assertEqual(report.steps[0].capability_id, "bug-intake")
+            self.assertIn(
+                "bug-decision-gate",
+                [step.capability_id for step in report.steps],
+            )
             self.assertEqual(report.steps[-1].capability_id, "bug-regression-report")
             self.assertEqual(report.steps[-1].workflow, "bug-regression")
             self.assertEqual(report.steps[-1].phase, "Regression Report")

@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+try:  # imported as ``tools.<module>``
+    from .errors import AgentNextError
+except ImportError:  # imported as a flat module (scripts, tests)
+    from errors import AgentNextError
+
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -15,10 +20,12 @@ from .automation_provider import (
     render_prepare_arguments,
 )
 from .inventory import ArtifactRecord, load_inventory
+from .parse_markdown_cases import CASE_HEADING_RE
+from .artifact_frontmatter import CLASSIFICATION_COLUMNS
 from .validate_artifact import validate_artifact_file
 
 
-class AutomationPrepareError(ValueError):
+class AutomationPrepareError(AgentNextError):
     """Raised when automation preparation cannot proceed safely."""
 
 
@@ -47,8 +54,13 @@ def _classification_rows(text: str) -> list[tuple[str, str, str, str]]:
         if not line.lstrip().startswith("|"):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) != 9 or not cells[0].startswith("TC-"):
+        if not cells or not cells[0].startswith("TC-"):
             continue
+        if len(cells) != len(CLASSIFICATION_COLUMNS):
+            raise AutomationPrepareError(
+                f"classification row {cells[0]} has {len(cells)} cells; "
+                f"expected {len(CLASSIFICATION_COLUMNS)}"
+            )
         rows.append((cells[0], cells[1], cells[2], cells[8]))
     return rows
 
@@ -164,11 +176,20 @@ def select_automation_inputs(
     assert classification is not None and test_cases is not None
     if classification.scope_id != test_cases.scope_id:
         raise AutomationPrepareError("classification and test cases must belong to the same scope")
+    selected_suite = f"{test_cases.artifact_id}@{test_cases.revision}"
+    suite_references = {
+        source for source in classification.metadata["source_artifacts"]
+        if records[source.rpartition("@")[0]].artifact_type == "test_cases"
+    }
+    if suite_references and suite_references != {selected_suite}:
+        raise AutomationPrepareError(
+            f"classification refers to {', '.join(sorted(suite_references))}; "
+            f"selected test cases are {selected_suite}"
+        )
     classification_path = root / classification.metadata["content_path"]
     validation_errors = validate_artifact_file(
         classification_path,
         expected_artifact_type="automation_classification",
-        expected_artifact_id=classification.artifact_id,
     )
     if validation_errors:
         raise AutomationPrepareError(
@@ -181,6 +202,19 @@ def select_automation_inputs(
         for row in rows
         if row[1] in {"A0", "A1"} and row[2] in eligible_targets
     ]
+    if eligible and not suite_references:
+        raise AutomationPrepareError(
+            "classification has no source test case suite; register it with its source id@revision"
+        )
+    case_path = root / test_cases.metadata["content_path"]
+    case_ids = {
+        match.group(1) for match in CASE_HEADING_RE.finditer(case_path.read_text(encoding="utf-8"))
+    }
+    missing_cases = sorted({row[0] for row in eligible} - case_ids)
+    if missing_cases:
+        raise AutomationPrepareError(
+            f"classified cases are missing from {selected_suite}: {', '.join(missing_cases)}"
+        )
     records_by_reference = {
         f"{record.artifact_id}@{record.revision}": record
         for record in inventory.records

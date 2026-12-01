@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+try:  # imported as ``tools.<module>``
+    from .errors import AgentNextError
+except ImportError:  # imported as a flat module (scripts, tests)
+    from errors import AgentNextError
+
 import json
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -12,7 +17,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_ROOT = REPOSITORY_ROOT / "schemas"
 
 
-class ContractError(ValueError):
+class ContractError(AgentNextError):
     """Raised when a public Agent-next contract is invalid."""
 
 
@@ -78,10 +83,13 @@ def validate_project_profile(profile: dict[str, Any]) -> list[str]:
         return errors
 
     project = profile["project"]
-    tracks = project["tracks"]
+    tracks = project.get("tracks", [])
     default_track = project.get("default_track")
-    if default_track is not None and default_track not in tracks:
-        errors.append("project.default_track: must be listed in project.tracks")
+    if default_track is not None:
+        if not tracks:
+            errors.append("project.default_track: requires project.tracks")
+        elif default_track not in tracks:
+            errors.append("project.default_track: must be listed in project.tracks")
 
     knowledge = profile["knowledge"]
     root = knowledge["root"]

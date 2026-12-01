@@ -216,6 +216,22 @@ Cycle Time value cannot be established from available evidence.
 
 Do not silently add new test points or redefine the scope while writing cases.
 
+## 7.5 Downstream of a D-### decision
+
+When the user adjudicates upstream implementation-difference items (D 表裁决)
+AFTER test cases already exist, the ruling does not end at the test-point doc:
+
+- New TP rows minted for rulings like 「都需要验证」/「分别设计」/「体现在测试
+  点中」 must each reach at least one TC (or a recorded Coverage Gap) — check the
+  覆盖摘要 table of the existing `test-cases.md` for the new TP IDs and extend
+  the mapping rows, else the phase's coverage claim is stale.
+- Keep the ruling visible at BOTH layers: the case's 可追溯关系 cites the TP;
+  the TP cites the D-### in its 依据 column. Never cite a D-### directly in a
+  case — D IDs are not in the lint registry, so they only survive inside
+  TP/REQ/RISK rows that already exist.
+- Re-run `validate_test_cases.py` + `traceability_lint.py` + gate after the
+  extension, the same three-chain check as the original authoring pass.
+
 ## 8. Coverage Review
 
 Before finalizing cases, apply `coverage-review-rules.md`.

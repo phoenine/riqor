@@ -13,7 +13,7 @@ Optional: supplement cases, issue list, test-management updates, post-release ob
 ## Deliverable Routing
 
 Release acceptance is managed as a release bundle. Use
-`<artifact-root>/releases/<release-version>/` for release-level orchestration and
+`outputs/<project>/releases/<release-version>/` for release-level orchestration and
 decision artifacts. Never write release-level deliverables under `runs/`.
 
 Feature, bug, test point, test case, automation, and execution evidence assets
@@ -22,17 +22,17 @@ or fork test cases into the release directory.
 
 | Phase | Template | Artifact type | Example path |
 |---|---|---|---|
-| Acceptance Plan | `acceptance-plan` | `acceptance_plan` | `<artifact-root>/releases/<release>/acceptance-plan.md` |
-| Acceptance Execution | `execution-record` | `execution_record` | `<artifact-root>/releases/<release>/execution-record.md` |
-| Release Decision | `acceptance-report` | `acceptance_report` | `<artifact-root>/releases/<release>/acceptance-report.md` |
-| (supplement) | `test-cases` | `test_cases` | `<artifact-root>/<scope>/<track>/test-cases.md` |
+| Acceptance Plan | `acceptance-plan` | `acceptance_plan` | `outputs/<project>/releases/<release>/acceptance-plan.md` |
+| Acceptance Execution | `execution-record` | `execution_record` | `outputs/<project>/releases/<release>/execution-record.md` |
+| Release Decision | `acceptance-report` | `acceptance_report` | `outputs/<project>/releases/<release>/acceptance-report.md` |
+| (supplement) | `test-cases` | `test_cases` | `outputs/<project>/<workflow-scope>/<scope>/test-cases.md` |
 
 Validate: `validate_artifact.py`, `validate_test_cases.py`, `stage_gate.py`.
 
 Recommended release bundle layout:
 
 ```text
-<artifact-root>/releases/<release>/
+outputs/<project>/releases/<release>/
   baseline.md
   scope.md
   priority-risk-ranking.md
@@ -56,7 +56,7 @@ release_scope_tracks:
 ## Lazy-load phase docs
 
 ```bash
-python3 tools/phase_doc.py --entry release-acceptance --phase "<phase>"
+python -m tools.phase_doc --entry release-acceptance --phase "<phase>"
 ```
 
 Set `state.workflow` to `workflows/release-acceptance/README.md`.

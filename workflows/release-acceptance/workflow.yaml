@@ -41,6 +41,8 @@ phases:
       require_note_prefixes: ["release_decision:"]
   - name: Optional Post-release Observation
     document: phases/06-optional-post-release-observation.md
+    aliases:
+      - post-release observation
     gate:
       optional: true
       required_skills: [release-acceptance, reporting]

@@ -22,7 +22,12 @@ selects the `rigorpath_web_test` runtime.
 Read [references/framework-contract.md](references/framework-contract.md) before
 creating or restructuring a Web automation repository. Read
 [references/testcase-patterns.md](references/testcase-patterns.md) before writing
-or changing Playwright tests.
+or changing Playwright tests. Read
+[references/dev-extreme-grid.md](references/dev-extreme-grid.md) when driving
+DevExtreme grids, [references/echarts-canvas-interaction.md](references/echarts-canvas-interaction.md)
+when a chart is canvas-rendered and must be read by option rather than DOM, and
+[references/suite-performance-profiling.md](references/suite-performance-profiling.md)
+when the suite is slow or flaky under load.
 
 ## Workflow
 
@@ -54,6 +59,49 @@ or changing Playwright tests.
 7. Record implementation files, source coverage, validation commands, runtime
    revision, execution boundary, and remaining gaps in the
    `automation_implementation` artifact.
+
+## Auditing a case that already passes
+
+A green case is a claim, not evidence. Walk its numbered expected results against
+the assertions and tighten whatever cannot fail:
+
+- A missing step is not a complete case. A hybrid case whose page half runs while
+  its API half is unasserted is partial coverage; a step that needs a write is a
+  named gap. Never infer completeness from the classification column.
+- Never select a UI group by position (`buttons[-2:]`, "the last two"). Cut the
+  group at the boundary the product itself uses and assert its exact member list.
+  Read that boundary from the inline declaration, not computed style: on a flex
+  child `getComputedStyle(...).marginLeft` resolves `auto` to `0px`, so an
+  `=== 'auto'` search lands the whole row in the wrong group.
+- Measure the element the requirement names: a "centered dialog" measured on the
+  full-viewport mask is always true; measure the inner card's centre.
+- Assert structure per section rather than one substring over the container's
+  text; a button relocated into the footer must not satisfy a section assertion.
+- A timeout far larger than the measured time asserts nothing: pin each to the
+  baseline ×10 and attach the elapsed time.
+- Prove a tightened assertion can fail before calling it verified — run it, read
+  a red the loose version never produced, fix your own helper first, then re-run
+  the whole selection once and quote that single junit.
+- Keep a probe script that dumps the raw values a helper returns (button list,
+  per-section texts, geometry) so the report quotes what is locked.
+- A performance case must cover the shipped state: import-then-operable proves the
+  in-memory path only; after saving, the page reloads and renders every row.
+
+## Running the project's own suite
+
+- Invoke the repository's own interpreter (`.venv/bin/python -m pytest`), and
+  clear injected `PYTHONPATH`: `env -u PYTHONPATH .venv/bin/python -m pytest ...`.
+- A browser suite costs tens of seconds per case. Run batches as a tracked
+  background job that writes both the junit and the log, then poll the log — never
+  pipe pytest through a pager or run it in a truncating foreground call.
+- Never report "all cases ran" from per-file batches plus spot re-runs: run the
+  whole selection once after the last fix and quote that single junit; otherwise
+  say which cases ran before which fix.
+- A shared Page Object change is accepted by the whole directory, not by the new
+  cases: before pushing, run every sibling file under `cases/<story-dir>` and
+  quote that junit. Classify sibling reds as yours even if they were red before.
+- Porting a suite to a redesigned page: group reds by selector family, then make
+  the old helpers delegate to the new implementation instead of rewriting cases.
 
 ## MVP boundary
 

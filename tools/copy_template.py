@@ -9,16 +9,29 @@ import sys
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from paths import (  # noqa: E402
-    AGENT_NEXT_ROOT,
-    as_logical_path,
-    resolve_managed_repo_path,
-    resolve_repo_path,
-)
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from jsonio import file_lock, write_json_atomic  # noqa: E402
+    from paths import (  # noqa: E402
+        AGENT_NEXT_ROOT,
+        as_logical_path,
+        require_safe_run_id,
+        resolve_managed_repo_path,
+        resolve_repo_path,
+        resolve_run_dir,
+    )
+else:
+    from .jsonio import file_lock, write_json_atomic
+    from .paths import (
+        AGENT_NEXT_ROOT,
+        as_logical_path,
+        require_safe_run_id,
+        resolve_managed_repo_path,
+        resolve_repo_path,
+        resolve_run_dir,
+    )
 
 
-DEFAULT_RUNS_ROOT = AGENT_NEXT_ROOT / "runs"
 DEFAULT_TEMPLATES_ROOT = AGENT_NEXT_ROOT / "templates"
 
 TEMPLATES = {
@@ -65,35 +78,32 @@ def register_artifact(
     destination: Path,
     producer_phase: str,
     source_artifacts: list[str],
-    evidence: list[str],
     validation_status: str,
 ) -> bool:
-    state = load_state(state_path)
-    if state is None:
-        return False
+    with file_lock(state_path):
+        state = load_state(state_path)
+        if state is None:
+            return False
 
-    artifacts = state.setdefault("artifacts", [])
-    record = {
-        "id": artifact_id,
-        "type": artifact_type,
-        "path": str(destination),
-        "producer_phase": producer_phase,
-        "source_artifacts": source_artifacts,
-        "evidence": evidence,
-        "validation": {"status": validation_status},
-    }
+        artifacts = state.setdefault("artifacts", [])
+        record = {
+            "id": artifact_id,
+            "type": artifact_type,
+            "path": str(destination),
+            "producer_phase": producer_phase,
+            "source_artifacts": source_artifacts,
+            "validation": {"status": validation_status},
+        }
 
-    for index, existing in enumerate(artifacts):
-        if existing.get("id") == artifact_id:
-            artifacts[index] = record
-            break
-    else:
-        artifacts.append(record)
+        for index, existing in enumerate(artifacts):
+            if existing.get("id") == artifact_id:
+                artifacts[index] = record
+                break
+        else:
+            artifacts.append(record)
 
-    with state_path.open("w", encoding="utf-8") as fh:
-        json.dump(state, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
-    return True
+        write_json_atomic(state_path, state)
+        return True
 
 
 def create_artifact_from_template(
@@ -105,13 +115,14 @@ def create_artifact_from_template(
     producer_phase: str,
     artifact_id: str | None = None,
     source_artifacts: list[str] | None = None,
-    evidence: list[str] | None = None,
     validation_status: str = "pending",
     overwrite: bool = False,
     templates_root: Path | None = None,
     runs_root: Path | None = None,
     allow_external_destination: bool = False,
     register_state: bool = True,
+    artifacts_root: Path | None = None,
+    profile: dict | None = None,
 ) -> tuple[Path, bool]:
     """Create a managed artifact using an explicit repository root.
 
@@ -119,6 +130,7 @@ def create_artifact_from_template(
     wrapper below retains the legacy path-resolution behavior.
     """
     root = root.resolve()
+    require_safe_run_id(run_id)
     template_file, artifact_type = TEMPLATES[template]
     templates_root = (templates_root or root / "templates").resolve()
     template_path = templates_root / template_file
@@ -126,16 +138,17 @@ def create_artifact_from_template(
         raise FileNotFoundError(f"template not found: {template_path}")
     destination = destination if destination.is_absolute() else root / destination
     if not allow_external_destination:
+        allowed_root = (root / (artifacts_root or Path("outputs"))).resolve()
         try:
-            destination.resolve().relative_to((root / "outputs").resolve())
+            destination.resolve().relative_to(allowed_root)
         except ValueError as exc:
             raise ValueError(
-                f"managed artifact destination must be under outputs/: {destination}"
+                f"managed artifact destination must be under {artifacts_root or 'outputs'}/: "
+                f"{destination}"
             ) from exc
     if destination.exists() and not overwrite:
         raise FileExistsError(f"destination exists: {destination}")
     source_artifacts = source_artifacts or []
-    evidence = evidence or []
     artifact_id = artifact_id or default_artifact_id(artifact_type, destination)
     content = template_path.read_text(encoding="utf-8")
 
@@ -144,7 +157,15 @@ def create_artifact_from_template(
 
     registered = False
     if register_state:
-        state_path = (runs_root or root / "runs") / run_id / "state.json"
+        if runs_root is None:
+            existing = resolve_run_dir(root, run_id, profile=profile)
+            if existing is None:
+                raise ValueError(
+                    f"run {run_id} does not exist under outputs/<project>/runs; "
+                    "pass runs_root or prepare the run first"
+                )
+            runs_root = existing.parent
+        state_path = runs_root / run_id / "state.json"
         registered = register_artifact(
             state_path=state_path,
             artifact_id=artifact_id,
@@ -152,7 +173,6 @@ def create_artifact_from_template(
             destination=Path(as_logical_path(destination, root=root)),
             producer_phase=producer_phase,
             source_artifacts=source_artifacts,
-            evidence=evidence,
             validation_status=validation_status,
         )
     return destination, registered
@@ -176,11 +196,10 @@ def create_artifact(args: argparse.Namespace) -> tuple[Path, bool]:
         producer_phase=args.producer_phase,
         artifact_id=args.artifact_id,
         source_artifacts=args.source_artifact,
-        evidence=args.evidence,
         validation_status=args.validation_status,
         overwrite=args.overwrite,
         templates_root=resolve_repo_path(args.templates_root),
-        runs_root=resolve_repo_path(args.runs_root),
+        runs_root=None if args.runs_root is None else resolve_repo_path(args.runs_root),
         allow_external_destination=getattr(args, "allow_external_destination_for_tests", False),
     )
 
@@ -188,21 +207,28 @@ def create_artifact(args: argparse.Namespace) -> tuple[Path, bool]:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", required=True)
-    parser.add_argument("--runs-root", type=Path, default=DEFAULT_RUNS_ROOT)
+    parser.add_argument(
+        "--runs-root",
+        type=Path,
+        help="Runs directory. Omit it when the run already exists under outputs/<project>/runs.",
+    )
     parser.add_argument("--templates-root", type=Path, default=DEFAULT_TEMPLATES_ROOT)
     parser.add_argument("--template", choices=sorted(TEMPLATES), required=True)
     parser.add_argument("--destination", type=Path, required=True)
     parser.add_argument("--producer-phase", required=True)
     parser.add_argument("--artifact-id")
     parser.add_argument("--source-artifact", action="append", default=[])
-    parser.add_argument("--evidence", action="append", default=[])
     parser.add_argument("--validation-status", default="pending")
     parser.add_argument("--overwrite", action="store_true")
     return parser.parse_args()
 
 
 def main() -> int:
-    path, registered = create_artifact(parse_args())
+    try:
+        path, registered = create_artifact(parse_args())
+    except (OSError, ValueError) as exc:
+        print(f"ERROR {exc}", file=sys.stderr)
+        return 1
     print(path)
     if not registered:
         print("state not found; artifact was not registered")

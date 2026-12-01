@@ -1,28 +1,55 @@
 ---
-id: {{project_id}}-index
-title: {{project_name}} Knowledge
+id: {{project_id}}/index
+title: {{project_name}} 知识路由
 type: index
 domains: []
 sources: []
 related: []
 confidence: confirmed
+last_verified: "{{today}}"
+aliases: []
+extensions: {}
 ---
 
-# {{project_name}} Knowledge
+# {{project_name}} 知识路由（L1）
 
-This index is the machine and human entry point for reusable project knowledge.
+这是知识库的唯一入口。先按「问题类型」挑出一组最小页面集，再进入域目录（L2）和
+正文页（L3）。本页只做路由，不写业务结论；结论属于正文页。
 
-## Categories
+## 按问题类型选最小知识集
 
-- `glossary/` — project terminology
-- `business-rules/` — durable product rules
-- `user-flows/` — user and system flows
-- `architecture/` — system boundaries and dependencies
-- `interfaces/` — API and integration contracts
-- `data-model/` — durable data structures
-- `test-strategy/` — reusable test guidance
-- `operations/` — runtime and operational knowledge
+| 问题类型 | 最小页面集 | 何时需要更全 |
+| --- | --- | --- |
+| 这个业务行为是怎么走的？ | 该域 `domains/<domain>/_index.md` + 对应的 `type: scenario` 页 | 行为跨域时，沿 `depends_on` 补上被依赖域的场景页 |
+| 这条规则 / 这个术语为什么这样定？ | 该域 `_index.md` 的关键结论 + 规则或术语页的「依据」段 | 需要原文时按 `sources[].locator` 回查，`revision` 必须对得上 |
+| 我要改这里，会影响谁？ | `backlinks.md` 中该页的条目 | 依赖超过一层时，逐页展开 `depends_on` |
+| 新成员从哪读起？ | 本页 + `README.md` + 一个业务行为场景页 | 涉及历史取舍时，补架构页的「边界」段 |
+| 这条知识还可信吗？ | 页面 frontmatter 的 `last_verified` + `python -m tools.knowledge stale` 输出 | 过期页先复核来源，再更新 `last_verified` |
+| 还有哪里没搞清楚？ | `_gaps.md` | 缺口关闭后把结论写进正文页，并从 `_gaps.md` 删除 |
 
-Registered sources are listed in `_sources.yaml`. Unresolved or unconfirmed
-background belongs in `_gaps.md`, not in confirmed knowledge pages.
+表里只放「最小可用集合」；完整页面清单在域目录的 L2 `_index.md`。
 
+## 域目录（L2）
+
+- [`domains/general/`](domains/general/_index.md) — 示例域，替换成你的第一个业务域（如 `order`、`member`、`settlement`）
+
+每个域目录一个 `_index.md`（L2），正文页放在域目录下（L3）。新增域时，同时建
+`domains/<domain>/_index.md` 并在上表加一行。
+
+## 页面清单与生成规则
+
+- 正文页路径固定为 `domains/<domain>/<slug>.md`，`id` 用 `<domain>/<slug>`；一个页面只归属一个域。
+- L2 `_index.md` 手写该域的「关键结论」和业务行为清单，按业务行为组织，不按术语 / 接口分册。
+- 本页（L1）的路由表和域目录手写；新增域时同步一行。
+- `## Confirmed knowledge` 下的条目由 `agent-next knowledge --confirm` 追加，不要手改顺序。
+
+## sources 段说明
+
+正文页的每条 `sources` 都必须能回查：`locator`（仓库路径或 wiki URL）+ `revision`
+（commit sha / 版本号 / 文件哈希），`type` 取 `document`、`repository_file` 或
+`user_confirmation`。只写「来自 PRD」不算来源；给不出 revision 的内容先记进
+`_gaps.md`，不要写成确认知识。
+
+## Confirmed knowledge
+
+（由 `agent-next knowledge --confirm` 追加；空表示还没有确认过任何知识页。）

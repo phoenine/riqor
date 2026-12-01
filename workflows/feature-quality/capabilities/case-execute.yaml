@@ -1,0 +1,14 @@
+schema_version: 1
+id: feature-case-execute
+title: Execute designed cases and record results
+description: Run the designed cases manually or through prepared automation and record the result as an execution record.
+workflow: feature-quality
+phase: Optional Case Execute
+requires:
+  all: [test_cases]
+optional: [automation_implementation]
+produces: [execution_record]
+side_effect: false
+action_class: local_write
+skill: test-execution
+template: execution-record

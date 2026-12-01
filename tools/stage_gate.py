@@ -8,38 +8,91 @@ pass with a skip note: `optional_skip:<phase>: <reason>` in `notes[]`.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from paths import AGENT_NEXT_ROOT, resolve_managed_repo_path, resolve_repo_path  # noqa: E402
-from phases import (  # noqa: E402
-    CANONICAL_PHASES,  # compatibility export for direct stage_gate consumers
-    normalize_phase,
-    phase_validation_error,
-    workflow_readme_path,
-)
-from run_state_schema import CURRENT_SCHEMA_VERSION  # noqa: E402
-from validate_test_cases import (  # noqa: E402
-    CASE_RULES_PATH,
-    COVERAGE_REVIEW_RULES_PATH,
-    TEST_CASE_DESIGN_RULES_PATH,
-    validate_test_case_file,
-)
-from validate_artifact import validate_artifact_file  # noqa: E402
-from artifact_frontmatter import ARTIFACT_SPECS  # noqa: E402
-from traceability_lint import lint_run_state_traceability  # noqa: E402
-from workflow_registry import (  # noqa: E402
-    WorkflowRegistryError,
-    load_workflow,
-    load_workflows,
-)
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from artifact_frontmatter import ARTIFACT_SPECS  # noqa: E402
+    from gate_artifacts import (  # noqa: E402
+        check_artifact_validation_records,
+        check_test_case_artifacts,
+        check_templated_artifacts,
+    )
+    from gate_common import _managed_roots, has_note, sha256_file  # noqa: E402
+    from jsonio import LockTimeoutError, file_lock, write_json_atomic  # noqa: E402
+    from paths import (  # noqa: E402
+        AGENT_NEXT_ROOT,
+        require_safe_run_id,
+        resolve_managed_repo_path,
+        resolve_repo_path,
+        resolve_run_dir,
+    )
+    from phases import (  # noqa: E402
+        CANONICAL_PHASES,  # compatibility export for direct stage_gate consumers
+        normalize_phase,
+        phase_validation_error,
+        workflow_readme_path,
+    )
+    from run_state import append_event  # noqa: E402
+    from run_state_schema import CURRENT_SCHEMA_VERSION  # noqa: E402
+    from tools.inventory import load_project_inventory  # noqa: E402
+    from traceability_lint import lint_run_state_traceability  # noqa: E402
+    from validate_artifact import validate_artifact_file  # noqa: E402
+    from validate_test_cases import (  # noqa: E402
+        CASE_RULES_PATH,
+        COVERAGE_REVIEW_RULES_PATH,
+        TEST_CASE_DESIGN_RULES_PATH,
+        validate_test_case_file,
+    )
+    from workflow_registry import (  # noqa: E402
+        WorkflowRegistryError,
+        load_workflow,
+        load_workflows,
+    )
+else:
+    from .artifact_frontmatter import ARTIFACT_SPECS
+    from .gate_artifacts import (
+        check_artifact_validation_records,
+        check_test_case_artifacts,
+        check_templated_artifacts,
+    )
+    from .gate_common import _managed_roots, has_note, sha256_file
+    from .inventory import load_project_inventory
+    from .jsonio import LockTimeoutError, file_lock, write_json_atomic
+    from .paths import (
+        AGENT_NEXT_ROOT,
+        require_safe_run_id,
+        resolve_managed_repo_path,
+        resolve_repo_path,
+        resolve_run_dir,
+    )
+    from .phases import (
+        CANONICAL_PHASES,  # compatibility export for direct stage_gate consumers
+        normalize_phase,
+        phase_validation_error,
+        workflow_readme_path,
+    )
+    from .run_state import append_event
+    from .run_state_schema import CURRENT_SCHEMA_VERSION
+    from .traceability_lint import lint_run_state_traceability
+    from .validate_artifact import validate_artifact_file
+    from .validate_test_cases import (
+        CASE_RULES_PATH,
+        COVERAGE_REVIEW_RULES_PATH,
+        TEST_CASE_DESIGN_RULES_PATH,
+        validate_test_case_file,
+    )
+    from .workflow_registry import WorkflowRegistryError, load_workflow, load_workflows
 
 
 ROUTER_SKILL = "agent-next"
+
+
 RESOLVED_KNOWLEDGE_PLAN_STATUSES = {"not_needed", "proposed", "confirmed", "rejected"}
 VALID_KNOWLEDGE_PLAN_STATUSES = {"pending"} | RESOLVED_KNOWLEDGE_PLAN_STATUSES
 
@@ -69,7 +122,6 @@ ARTIFACT_REQUIRED = [
     "path",
     "producer_phase",
     "source_artifacts",
-    "evidence",
     "validation",
 ]
 
@@ -105,8 +157,6 @@ def load_state(path: Path) -> dict[str, Any]:
         return json.load(fh)
 
 
-def has_note(state: dict[str, Any], prefix: str) -> bool:
-    return any(str(note).startswith(prefix) for note in state.get("notes", []))
 
 
 def has_optional_skip(state: dict[str, Any], phase: str) -> bool:
@@ -125,12 +175,6 @@ def release_scope_tracks(state: dict[str, Any]) -> set[str]:
     return {str(track) for track in tracks}
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def valid_receipt_skills(
@@ -156,11 +200,14 @@ def valid_receipt_skills(
 
 
 def check_recorded_reference_paths(
-    state: dict[str, Any], *, repo_root: Path | None = None
+    state: dict[str, Any],
+    *,
+    repo_root: Path | None = None,
+    profile: dict[str, Any] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     root = (repo_root or AGENT_NEXT_ROOT).resolve()
-    knowledge_root = (root / "knowledge").resolve()
+    knowledge_root = (root / _managed_roots(profile)[1]).resolve()
     skills_root = (root / "skills").resolve()
     for item in state.get("knowledge_used", []):
         if not isinstance(item, dict):
@@ -252,100 +299,15 @@ def check_repository_evidence_records(state: dict[str, Any]) -> list[str]:
     return errors
 
 
-def check_templated_artifacts(
-    state: dict[str, Any], *, repo_root: Path | None = None
-) -> list[str]:
-    errors: list[str] = []
-    root = (repo_root or AGENT_NEXT_ROOT).resolve()
-    for artifact in state.get("artifacts", []):
-        artifact_type = str(artifact.get("type", "")).strip()
-        if artifact_type == "test_cases":
-            continue
-        if artifact_type not in ARTIFACT_SPECS:
-            continue
-
-        artifact_id = artifact.get("id", "<unknown>")
-        try:
-            path = resolve_managed_repo_path(
-                str(artifact.get("path", "")).strip(), "outputs", root=root
-            )
-        except ValueError:
-            continue
-        file_errors = validate_artifact_file(
-            path,
-            expected_artifact_type=artifact_type,
-            expected_artifact_id=str(artifact.get("id", "")).strip() or None,
-        )
-        for message in file_errors:
-            errors.append(f"artifact {artifact_id} template validation: {message}")
-    return errors
 
 
-def check_test_case_artifacts(
-    state: dict[str, Any], *, repo_root: Path | None = None
-) -> list[str]:
-    errors: list[str] = []
-    root = (repo_root or AGENT_NEXT_ROOT).resolve()
-    has_test_cases = False
-    knowledge_paths = {
-        str(item.get("path", "")).strip()
-        for item in state.get("knowledge_used", [])
-        if isinstance(item, dict)
-    }
-
-    for artifact in state.get("artifacts", []):
-        if artifact.get("type") != "test_cases":
-            continue
-        has_test_cases = True
-        artifact_id = artifact.get("id", "<unknown>")
-        try:
-            path = resolve_managed_repo_path(
-                str(artifact.get("path", "")).strip(), "outputs", root=root
-            )
-        except ValueError:
-            continue
-        file_errors = validate_test_case_file(
-            path,
-            expected_artifact_id=str(artifact.get("id", "")).strip() or None,
-        )
-        for message in file_errors:
-            errors.append(f"artifact {artifact_id} test case validation: {message}")
-
-    if has_test_cases:
-        required_case_references = (
-            (
-                TEST_CASE_DESIGN_RULES_PATH,
-                "case_design_receipt:",
-                "test-case-design-methodology.md",
-            ),
-            (
-                COVERAGE_REVIEW_RULES_PATH,
-                "coverage_review_receipt:",
-                "coverage-review-rules.md",
-            ),
-            (
-                CASE_RULES_PATH,
-                "case_rules_receipt:",
-                "case-writing-rules.md",
-            ),
-        )
-        for path, note_prefix, filename in required_case_references:
-            if path not in knowledge_paths and not has_note(state, note_prefix):
-                errors.append(
-                    f"test_cases artifact requires knowledge_used path {path} "
-                    f"or {note_prefix} note after reading {filename}"
-                )
-    return errors
 
 
-def check_global_state(
-    state: dict[str, Any],
-    *,
-    verify_live_evidence: bool = True,
-    repo_root: Path | None = None,
-) -> list[str]:
-    errors: list[str] = []
 
+
+
+
+def _check_identity(state: dict[str, Any], root: Path, errors: list[str]) -> None:
     for field in REQUIRED_TOP_LEVEL:
         if field not in state:
             errors.append(f"missing top-level field: {field}")
@@ -359,13 +321,14 @@ def check_global_state(
 
     project_id = str(state.get("project_id", "")).strip()
     tracks = state.get("tracks", [])
-    if not (project_id and isinstance(tracks, list) and tracks):
-        errors.append("run identity requires project_id with tracks")
+    if not project_id:
+        errors.append("run identity requires project_id")
+    elif not isinstance(tracks, list) or any(
+        not isinstance(track, str) or not track for track in tracks
+    ):
+        errors.append("run identity requires tracks to be a list of names")
 
-    root = repo_root or AGENT_NEXT_ROOT
-    phase_error = phase_validation_error(
-        state.get("entry"), str(state.get("phase", "")), root=root
-    )
+    phase_error = phase_validation_error(state.get("entry"), str(state.get("phase", "")), root=root)
     if phase_error:
         errors.append(f"phase {phase_error}")
 
@@ -374,13 +337,63 @@ def check_global_state(
         expected_workflow = workflow_readme_path(entry, root=root)
     except (KeyError, ValueError):
         expected_workflow = None
-    if expected_workflow:
-        if state.get("workflow") != expected_workflow:
-            errors.append(
-                f"workflow must match entry {entry}: expected {expected_workflow}, "
-                f"got {state.get('workflow')!r}"
-            )
+    if expected_workflow and state.get("workflow") != expected_workflow:
+        errors.append(
+            f"workflow must match entry {entry}: expected {expected_workflow}, "
+            f"got {state.get('workflow')!r}"
+        )
 
+
+def _check_receipt_records(
+    state: dict[str, Any],
+    *,
+    required_skills: set[str],
+    current_phase: str,
+    verify_live_evidence: bool,
+    repo_root: Path | None,
+    errors: list[str],
+) -> None:
+    for receipt in state.get("skill_receipts", []):
+        skill = receipt.get("skill", "<unknown>")
+        for field in ("skill", "path", "sha256", "supports_phase"):
+            if not receipt.get(field):
+                errors.append(f"skill receipt {skill} missing field: {field}")
+        sha256 = receipt.get("sha256", "")
+        if sha256 and len(sha256) != 64:
+            errors.append(f"skill receipt {skill} has invalid sha256")
+        if not verify_live_evidence:
+            continue
+        raw_path = str(receipt.get("path", "")).strip()
+        if raw_path and Path(raw_path).is_absolute():
+            errors.append(f"skill receipt {skill} path must be repo-relative")
+        elif raw_path:
+            root = (repo_root or AGENT_NEXT_ROOT).resolve()
+            path = resolve_repo_path(raw_path, root=root)
+            try:
+                in_skills = path.resolve().is_relative_to((root / "skills").resolve())
+            except OSError:
+                in_skills = False
+            if not in_skills:
+                errors.append(f"skill receipt {skill} path must be under skills/: {raw_path}")
+            elif not path.is_file():
+                errors.append(f"skill receipt {skill} path does not exist: {raw_path}")
+            elif (
+                skill in required_skills
+                and receipt.get("supports_phase") == current_phase
+                and len(sha256) == 64
+                and sha256_file(path) != sha256
+            ):
+                errors.append(f"skill receipt {skill} sha256 does not match current file: {raw_path}")
+
+
+def _check_skills(
+    state: dict[str, Any],
+    *,
+    current_phase: str,
+    verify_live_evidence: bool,
+    repo_root: Path | None,
+    errors: list[str],
+) -> None:
     required_skills = set(state.get("required_skills", []))
     loaded_skills = set(state.get("loaded_skills", []))
     if ROUTER_SKILL not in required_skills:
@@ -397,49 +410,28 @@ def check_global_state(
     if missing_receipts:
         errors.append(f"required skill receipts missing: {', '.join(missing_receipts)}")
 
-    current_phase = normalize_phase(str(state.get("phase", "")), entry, root=root)
-    for receipt in state.get("skill_receipts", []):
-        skill = receipt.get("skill", "<unknown>")
-        for field in ("skill", "path", "sha256", "supports_phase"):
-            if not receipt.get(field):
-                errors.append(f"skill receipt {skill} missing field: {field}")
-        sha256 = receipt.get("sha256", "")
-        if sha256 and len(sha256) != 64:
-            errors.append(f"skill receipt {skill} has invalid sha256")
-        if verify_live_evidence:
-            raw_path = str(receipt.get("path", "")).strip()
-            if raw_path and Path(raw_path).is_absolute():
-                errors.append(f"skill receipt {skill} path must be repo-relative")
-            elif raw_path:
-                root = (repo_root or AGENT_NEXT_ROOT).resolve()
-                path = resolve_repo_path(raw_path, root=root)
-                try:
-                    in_skills = path.resolve().is_relative_to((root / "skills").resolve())
-                except OSError:
-                    in_skills = False
-                if not in_skills:
-                    errors.append(f"skill receipt {skill} path must be under skills/: {raw_path}")
-                elif not path.is_file():
-                    errors.append(f"skill receipt {skill} path does not exist: {raw_path}")
-                elif (
-                    skill in required_skills
-                    and receipt.get("supports_phase") == current_phase
-                    and len(sha256) == 64
-                    and sha256_file(path) != sha256
-                ):
-                    errors.append(f"skill receipt {skill} sha256 does not match current file: {raw_path}")
+    _check_receipt_records(
+        state,
+        required_skills=required_skills,
+        current_phase=current_phase,
+        verify_live_evidence=verify_live_evidence,
+        repo_root=repo_root,
+        errors=errors,
+    )
 
-    if verify_live_evidence:
-        invalid_current_receipts = sorted(
-            required_skills
-            - valid_receipt_skills(state, current_phase, repo_root=repo_root)
+    if not verify_live_evidence:
+        return
+    invalid_current_receipts = sorted(
+        required_skills - valid_receipt_skills(state, current_phase, repo_root=repo_root)
+    )
+    if invalid_current_receipts:
+        errors.append(
+            "required skill receipts are missing, stale, or for another phase: "
+            + ", ".join(invalid_current_receipts)
         )
-        if invalid_current_receipts:
-            errors.append(
-                "required skill receipts are missing, stale, or for another phase: "
-                + ", ".join(invalid_current_receipts)
-            )
 
+
+def _check_knowledge_plan(state: dict[str, Any], errors: list[str]) -> None:
     knowledge_plan = state.get("knowledge_plan", {})
     status = knowledge_plan.get("status")
     if status not in VALID_KNOWLEDGE_PLAN_STATUSES:
@@ -447,6 +439,8 @@ def check_global_state(
     if "summary" not in knowledge_plan or not isinstance(knowledge_plan.get("summary"), str):
         errors.append("knowledge_plan.summary must be a string")
 
+
+def _check_environment_and_confirmations(state: dict[str, Any], errors: list[str]) -> None:
     environment = state.get("environment", {})
     required_env = set(environment.get("required_groups", []))
     checked_env = set(environment.get("checked_groups", []))
@@ -460,6 +454,10 @@ def check_global_state(
             action = confirmation.get("action", confirmation.get("id", "<unknown>"))
             errors.append(f"confirmation not satisfied: {action} ({status})")
 
+
+def _check_artifact_entries(
+    state: dict[str, Any], profile: dict[str, Any] | None, root: Path, errors: list[str]
+) -> None:
     for artifact in state.get("artifacts", []):
         artifact_id = artifact.get("id", "<unknown>")
         for field in ARTIFACT_REQUIRED:
@@ -471,15 +469,40 @@ def check_global_state(
         path = str(artifact.get("path", "")).strip()
         if path:
             try:
-                resolve_managed_repo_path(path, "outputs")
+                resolve_managed_repo_path(path, _managed_roots(profile)[0], root=root)
             except ValueError as exc:
                 errors.append(f"artifact {artifact_id} has invalid output path: {exc}")
 
+
+def check_global_state(
+    state: dict[str, Any],
+    *,
+    verify_live_evidence: bool = True,
+    repo_root: Path | None = None,
+    profile: dict[str, Any] | None = None,
+) -> list[str]:
+    errors: list[str] = []
+    root = repo_root or AGENT_NEXT_ROOT
+
+    _check_identity(state, root, errors)
+    current_phase = normalize_phase(str(state.get("phase", "")), state.get("entry"), root=root)
+    _check_skills(
+        state,
+        current_phase=current_phase,
+        verify_live_evidence=verify_live_evidence,
+        repo_root=repo_root,
+        errors=errors,
+    )
+    _check_knowledge_plan(state, errors)
+    _check_environment_and_confirmations(state, errors)
+    _check_artifact_entries(state, profile, root, errors)
+
     errors.extend(check_repository_evidence_records(state))
-    errors.extend(check_templated_artifacts(state, repo_root=repo_root))
-    errors.extend(check_test_case_artifacts(state, repo_root=repo_root))
+    errors.extend(check_artifact_validation_records(state, repo_root=repo_root, profile=profile))
+    errors.extend(check_templated_artifacts(state, repo_root=repo_root, profile=profile))
+    errors.extend(check_test_case_artifacts(state, repo_root=repo_root, profile=profile))
     if verify_live_evidence:
-        errors.extend(check_recorded_reference_paths(state, repo_root=repo_root))
+        errors.extend(check_recorded_reference_paths(state, repo_root=repo_root, profile=profile))
         errors.extend(lint_run_state_traceability(state, repo_root=repo_root))
 
     return errors
@@ -506,7 +529,10 @@ def check_phase_skills(
 
     missing_loaded = sorted(required_skills - loaded)
     if missing_loaded:
-        errors.append(f"phase {phase} requires loaded skills: {', '.join(missing_loaded)}")
+        errors.append(
+            f"phase {phase} requires skills resolved at prepare time: "
+            f"{', '.join(missing_loaded)}"
+        )
 
     missing_receipts = sorted(required_skills - receipts)
     if missing_receipts:
@@ -522,7 +548,30 @@ def check_phase_skills(
     return errors
 
 
-def check_phase_rules(state: dict[str, Any], *, repo_root: Path | None = None) -> list[str]:
+def check_planned_route(state: dict[str, Any], phase: str) -> list[str]:
+    """Hold the recorded plan and capability to the phase the run is in.
+
+    The plan is what the operator asked for and the current capability is what
+    the last `run` selected.  Both are written by earlier steps, so a gate that
+    never reads them would accept a run whose route and phase disagree.
+    """
+
+    errors: list[str] = []
+    plan = state.get("plan") or []
+    capability = str(state.get("current_capability", "")).strip()
+    if not plan and not capability:
+        return errors
+    planned = {str(step.get("capability_id", "")) for step in plan}
+    if capability and planned and capability not in planned:
+        errors.append(f"current capability {capability} is not part of the recorded plan")
+    if plan and phase not in {str(step.get("phase", "")) for step in plan}:
+        errors.append(f"phase {phase} is not part of the recorded plan")
+    return errors
+
+
+def check_phase_rules(
+    state: dict[str, Any], *, repo_root: Path | None = None, profile: dict[str, Any] | None = None
+) -> list[str]:
     errors: list[str] = []
     entry = state.get("entry")
     phase = normalize_phase(
@@ -570,12 +619,12 @@ def check_phase_rules(state: dict[str, Any], *, repo_root: Path | None = None) -
                 if has_note(state, prefix):
                     break
             else:
-                if rule.get("require_note_prefixes"):
-                    pass
-                elif optional_types:
+                if not rule.get("require_note_prefixes"):
                     errors.append(
                         f"phase {phase} requires one of artifact types: {', '.join(sorted(optional_types))}"
                     )
+
+    errors.extend(check_planned_route(state, phase))
 
     if rule.get("knowledge") and not state.get("knowledge_used") and not has_note(state, "knowledge_not_applicable:"):
         errors.append(f"phase {phase} requires knowledge_used or knowledge_not_applicable note")
@@ -601,7 +650,11 @@ def check_phase_rules(state: dict[str, Any], *, repo_root: Path | None = None) -
     if rule.get("knowledge_plan_resolved"):
         plan_status = state.get("knowledge_plan", {}).get("status")
         if plan_status not in RESOLVED_KNOWLEDGE_PLAN_STATUSES:
-            errors.append(f"phase {phase} requires knowledge_plan.status to be resolved (not pending)")
+            accepted = ", ".join(sorted(RESOLVED_KNOWLEDGE_PLAN_STATUSES))
+            errors.append(
+                f"phase {phase} requires knowledge_plan.status to be one of: {accepted} "
+                "(pending is not resolved)"
+            )
 
     if rule.get("require_intake_input") and not has_note(state, "intake_input:"):
         errors.append(f"phase {phase} requires intake_input note")
@@ -612,8 +665,11 @@ def check_phase_rules(state: dict[str, Any], *, repo_root: Path | None = None) -
     if rule.get("require_environment_target") and not str(state.get("environment", {}).get("target", "")).strip():
         errors.append(f"phase {phase} requires environment.target")
 
-    if rule.get("require_release_scope_tracks") and not release_scope_tracks(state):
-        errors.append(f"phase {phase} requires release_scope_tracks")
+    if rule.get("require_release_scope_tracks"):
+        project = (profile or {}).get("project") or {}
+        tracks = project.get("tracks", []) if project.get("id") else state.get("tracks", [])
+        if tracks and not release_scope_tracks(state):
+            errors.append(f"phase {phase} requires release_scope_tracks")
 
     always_prefixes = rule.get("require_note_prefixes_always", [])
     if always_prefixes and not any(has_note(state, prefix) for prefix in always_prefixes):
@@ -657,22 +713,178 @@ def check_state(
     strict_phase: bool = False,
     *,
     repo_root: Path | None = None,
+    profile: dict[str, Any] | None = None,
 ) -> list[str]:
-    errors = check_global_state(state, repo_root=repo_root)
+    errors = check_global_state(state, repo_root=repo_root, profile=profile)
     if strict_phase:
-        errors.extend(check_phase_rules(state, repo_root=repo_root))
+        errors.extend(check_phase_rules(state, repo_root=repo_root, profile=profile))
     return errors
 
 
 def state_path_from_args(args: argparse.Namespace) -> Path:
+    if args.run_id:
+        require_safe_run_id(args.run_id)
     if args.state:
         return resolve_repo_path(args.state)
-    return resolve_repo_path(args.runs_root) / args.run_id / "state.json"
+    root = Path(args.root).expanduser().resolve() if args.root else AGENT_NEXT_ROOT
+    if args.runs_root is not None:
+        base = resolve_repo_path(args.runs_root, root=root)
+        run_dir = base / args.run_id
+        if not run_dir.resolve().is_relative_to(base.resolve()):
+            raise ValueError(f"run id escapes runs root: {args.run_id}")
+        return run_dir / "state.json"
+    run_dir = resolve_run_dir(root, args.run_id)
+    if run_dir is None:
+        raise ValueError(
+            f"run {args.run_id} does not exist under {root}/outputs/<project>/runs"
+        )
+    return run_dir / "state.json"
 
 
-def write_gate_result(path: Path, state: dict[str, Any], errors: list[str]) -> None:
+def _repo_root_from_state_path(path: Path) -> Path | None:
+    """Repository root for ``.../runs/<run-id>/state.json``.
+
+    A run under ``outputs/<project>/runs/`` walks up to the directory that
+    contains ``tools/`` and ``workflows/``. A state file that sits directly in
+    ``<root>/runs/<id>/`` — including unit-test fixtures — uses that ``<root>``.
+    """
+
+    resolved = path.resolve()
+    if resolved.name != "state.json":
+        return None
+    runs_dir = resolved.parent.parent
+    if runs_dir.name != "runs":
+        return None
+    for candidate in runs_dir.parents:
+        if (candidate / "tools").is_dir() and (candidate / "workflows").is_dir():
+            return candidate
+    return runs_dir.parent
+
+
+def repo_root_for_gate(path: Path, explicit: str | None) -> Path | None:
+    """``--root`` wins. Otherwise infer the root from the state path."""
+
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    return _repo_root_from_state_path(path)
+
+
+def _mirror_artifact_validation(
+    artifact_dir: Path, artifact: dict[str, Any]
+) -> None:
+    """Write the promoted validation back to the manifest that owns it."""
+    artifact_id = str(artifact.get("id", "")).strip()
+    if not artifact_id:
+        return
+    manifest = artifact_dir / f"{artifact_id}.json"
+    if not manifest.is_file():
+        return
+    try:
+        record = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(record, dict):
+        return
+    # Only the content verdict moves. ``status: ready`` is the explicit publish
+    # step (``gate --mark-ready``), so a passing gate must not make a draft
+    # selectable by inventory behind the operator's back.
+    record["validation"] = {
+        "status": "passed",
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "errors": [],
+    }
+    write_json_atomic(manifest, record)
+
+
+def _promote_phase_artifacts(
+    state: dict[str, Any], phase: str, *, artifact_dir: Path
+) -> None:
+    """A passing phase gate means that phase's artifacts were content-checked.
+
+    ``check_global_state`` validates every artifact it can, so a pass records
+    ``passed`` on the artifacts produced by the gated phase instead of leaving a
+    ``pending`` value that never changes again.
+    """
+    for artifact in state.get("artifacts", []):
+        if artifact.get("producer_phase") != phase:
+            continue
+        validation = artifact.setdefault("validation", {})
+        if validation.get("status") == "passed":
+            continue
+        validation["status"] = "passed"
+        validation["details"] = f"passed by the {phase} stage gate"
+        _mirror_artifact_validation(artifact_dir, artifact)
+
+
+def _summarize_errors(errors: list[str], limit: int = 3) -> str:
+    if not errors:
+        return ""
+    shown = "; ".join(errors[:limit])
+    remaining = len(errors) - limit
+    return f"{shown} (+{remaining} more)" if remaining > 0 else shown
+
+
+def _phase_or_raw(state: dict[str, Any], *, root: Path | None = None) -> str:
+    raw = str(state.get("phase", ""))
+    try:
+        return normalize_phase(raw, state.get("entry"), root=root)
+    except ValueError:
+        return raw
+
+
+def _fail_phase_artifacts(
+    state: dict[str, Any], phase: str, errors: list[str], *, artifact_dir: Path
+) -> None:
+    """Record the gate's verdict on the artifacts it just rejected.
+
+    Only artifacts the gate names in an error are marked failed, and a published
+    (passed) artifact is never downgraded by a later gate run.
+    """
+
+    for artifact in state.get("artifacts", []):
+        if artifact.get("producer_phase") != phase:
+            continue
+        if artifact.get("validation", {}).get("status") == "passed":
+            continue
+        artifact_id = str(artifact.get("id", ""))
+        relevant = [error for error in errors if artifact_id and artifact_id in error]
+        if not relevant:
+            continue
+        artifact["validation"] = {
+            "status": "failed",
+            "details": _summarize_errors(relevant),
+        }
+        manifest = artifact_dir / f"{artifact_id}.json"
+        if not manifest.is_file():
+            continue
+        try:
+            record = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        record["validation"] = {
+            "status": "failed",
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+            "errors": relevant[:10],
+        }
+        write_json_atomic(manifest, record)
+
+
+def write_gate_result(
+    path: Path,
+    state: dict[str, Any],
+    errors: list[str],
+    *,
+    promote_artifacts: bool = False,
+    repo_root: Path | None = None,
+) -> None:
+    phase = _phase_or_raw(state, root=repo_root)
+    artifact_dir = path.parent / "artifacts"
+    if not errors and promote_artifacts:
+        _promote_phase_artifacts(state, phase, artifact_dir=artifact_dir)
+    elif errors and promote_artifacts:
+        _fail_phase_artifacts(state, phase, errors, artifact_dir=artifact_dir)
     result = {
-        "phase": normalize_phase(str(state.get("phase", "")), state.get("entry")),
+        "phase": phase,
         "status": "failed" if errors else "passed",
         "checks": [
             {
@@ -682,6 +894,14 @@ def write_gate_result(path: Path, state: dict[str, Any], errors: list[str]) -> N
             }
         ],
     }
+    append_event(
+        state,
+        "gate",
+        phase=phase,
+        status="failed" if errors else "passed",
+        capability=str(state.get("current_capability", "")) or None,
+        details=_summarize_errors(errors),
+    )
     gate_results = state.setdefault("gate_results", [])
     for index, existing in enumerate(gate_results):
         if existing.get("phase") == result["phase"]:
@@ -689,16 +909,22 @@ def write_gate_result(path: Path, state: dict[str, Any], errors: list[str]) -> N
             break
     else:
         gate_results.append(result)
-    with path.open("w", encoding="utf-8") as fh:
-        json.dump(state, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
+    write_json_atomic(path, state)
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--root",
+        help="Repository root. Overrides the root inferred from the state path.",
+    )
     parser.add_argument("--state", type=Path)
     parser.add_argument("--run-id")
-    parser.add_argument("--runs-root", type=Path, default=AGENT_NEXT_ROOT / "runs")
+    parser.add_argument(
+        "--runs-root",
+        type=Path,
+        help="Explicit runs directory. Omit it to use outputs/<project>/runs.",
+    )
     parser.add_argument("--entry")
     parser.add_argument("--phase")
     parser.add_argument("--global-only", action="store_true")
@@ -711,17 +937,47 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    args = parse_args()
-    path = state_path_from_args(args)
-    state = load_state(path)
-    if args.entry and state.get("entry") != args.entry:
-        state["entry"] = args.entry
-    if args.phase:
-        entry = state.get("entry") or args.entry
-        state["phase"] = normalize_phase(args.phase, entry)
-    errors = check_state(state, strict_phase=not args.global_only)
-    if not args.no_write:
-        write_gate_result(path, state, errors)
+    try:
+        args = parse_args()
+        path = state_path_from_args(args)
+        if not path.is_file():
+            print(f"ERROR run state not found: {path}")
+            return 1
+        with file_lock(path):
+            state = load_state(path)
+            if args.entry and args.entry != state.get("entry"):
+                print(
+                    f"ERROR --entry {args.entry} does not match the run entry "
+                    f"{state.get('entry')}; change phase with agent-next run"
+                )
+                return 2
+            if args.phase:
+                normalized = normalize_phase(args.phase, state.get("entry") or args.entry)
+                if normalized != state.get("phase"):
+                    print(
+                        f"ERROR --phase would move the run from {state.get('phase')!r} "
+                        f"to {normalized!r}; change phase with agent-next run"
+                    )
+                    return 2
+            repo_root = repo_root_for_gate(path, args.root)
+            if repo_root is None:
+                print(
+                    "ERROR cannot infer the repository root from "
+                    f"{path}; pass --root <repo-root> so manifests can be compared"
+                )
+                return 2
+            errors = check_state(state, strict_phase=not args.global_only, repo_root=repo_root)
+            if not args.no_write:
+                write_gate_result(
+                    path,
+                    state,
+                    errors,
+                    promote_artifacts=not args.global_only,
+                    repo_root=repo_root,
+                )
+    except (OSError, ValueError, LockTimeoutError, json.JSONDecodeError) as exc:
+        print(f"ERROR {exc}")
+        return 1
     if args.format == "json":
         print(json.dumps({"status": "failed" if errors else "passed", "errors": errors}, indent=2))
     elif errors:

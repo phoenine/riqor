@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+try:  # imported as ``tools.<module>``
+    from .errors import AgentNextError
+except ImportError:  # imported as a flat module (scripts, tests)
+    from errors import AgentNextError
+
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -10,7 +15,7 @@ from .contracts import ContractError, load_yaml, validate_schema
 MOVING_REVISIONS = {"main", "master", "HEAD"}
 
 
-class AutomationProviderError(ValueError):
+class AutomationProviderError(AgentNextError):
     """Raised when a configured automation provider violates its contract."""
 
 

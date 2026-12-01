@@ -28,7 +28,7 @@
   "properties": {
     "schema_version": {
       "type": "integer",
-      "const": 3
+      "const": 5
     },
     "run_id": {
       "type": "string",
@@ -40,7 +40,6 @@
     },
     "tracks": {
       "type": "array",
-      "minItems": 1,
       "items": {"type": "string", "minLength": 1},
       "uniqueItems": true
     },
@@ -63,6 +62,25 @@
     "phase": {
       "type": "string",
       "minLength": 1
+    },
+    "goal": {
+      "type": "string",
+      "description": "Artifact type the run is working towards; empty when the run was prepared without a goal."
+    },
+    "current_capability": {
+      "type": "string",
+      "pattern": "^$|^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+    },
+    "plan": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/plan_step" }
+    },
+    "plan_scope": {
+      "type": "string"
+    },
+    "events": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/event" }
     },
     "required_skills": {
       "type": "array",
@@ -262,6 +280,14 @@
         },
         "content": {"type": "string", "minLength": 1},
         "source_artifact": {"type": "string", "minLength": 1},
+        "intent": {
+          "type": "string",
+          "enum": ["create", "revise"]
+        },
+        "target_revision": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
         "status": {
           "type": "string",
           "enum": ["proposed", "confirmed", "rejected"]
@@ -308,17 +334,14 @@
     "artifact": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "type", "path", "producer_phase", "source_artifacts", "evidence", "validation"],
+      "required": ["id", "type", "path", "producer_phase", "source_artifacts", "validation"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "type": { "type": "string", "minLength": 1 },
         "path": { "type": "string", "minLength": 1 },
         "producer_phase": { "type": "string", "minLength": 1 },
+        "inventory_revision": { "type": "integer", "minimum": 1 },
         "source_artifacts": {
-          "type": "array",
-          "items": { "type": "string", "minLength": 1 }
-        },
-        "evidence": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
         },
@@ -329,7 +352,7 @@
           "properties": {
             "status": {
               "type": "string",
-              "enum": ["pending", "passed", "failed", "not_required"]
+              "enum": ["pending", "passed", "failed"]
             },
             "details": { "type": "string" }
           }
@@ -344,6 +367,54 @@
         "from": { "type": "string", "minLength": 1 },
         "to": { "type": "string", "minLength": 1 },
         "relation": { "type": "string", "minLength": 1 }
+      }
+    },
+    "plan_step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capability_id", "phase", "produces"],
+      "properties": {
+        "capability_id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "workflow": { "type": "string", "minLength": 1 },
+        "phase": { "type": "string", "minLength": 1 },
+        "skill": { "type": "string", "minLength": 1 },
+        "produces": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "requires": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "reuse_artifacts": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*@[1-9][0-9]*$" },
+          "uniqueItems": true
+        },
+        "inputs": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*@[1-9][0-9]*$" },
+          "uniqueItems": true
+        },
+        "reason": { "type": "string" }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at", "type"],
+      "properties": {
+        "at": { "type": "string", "format": "date-time" },
+        "type": {
+          "type": "string",
+          "enum": ["run_prepared", "goal_set", "capability_changed", "phase_changed", "gate", "evidence_recorded"]
+        },
+        "phase": { "type": "string" },
+        "capability": { "type": "string" },
+        "status": { "type": "string" },
+        "artifact": { "type": "string" },
+        "details": { "type": "string" }
       }
     },
     "gate_result": {

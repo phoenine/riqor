@@ -18,7 +18,50 @@ Use this skill for release acceptance workflows and release-readiness decisions.
   repository checkout, release tags, source refresh, or regenerated assets.
 - `references/acceptance-asset-checks.md` before checking or reporting
   pages/cases consistency, source evidence, or acceptance asset quality.
+- `references/deployment-artifact-checks.md` when the promise is "it installs
+  on the customer's network": image lists, chart rendering, tag traceability.
+- `references/gated-feature-verification.md` when a feature only activates
+  behind a license, key, or flag: the three evidence layers it needs.
+- `references/finding-reverification.md` when re-verifying findings on a named
+  environment, item by item.
 - Relevant release knowledge under `knowledge/`
+
+## Finding re-verification (standing rules)
+
+- Every verdict carries environment + transport + version; a finding verified on
+  one transport is not verified on the other.
+- Close findings with evidence that they do not hold, do not apply to this
+  deployment, or have been resolved on the tested version. Keep "not reproduced",
+  "not triggered", and "unproven" visible as pending verification with the
+  missing conditions. Assign confirmed, unfixed findings a disposition such as
+  open item, tech debt, watch item, or deployment check.
+- Something that only occurs when data is constructed is "not reproduced (needs
+  construction)"; if you cannot construct it, say "unproven" — never substitute an
+  inference for a measurement.
+- External trackers get drafts only: do not create or comment on tickets
+  automatically, and submit after the user confirms.
+- Recipes, injection shapes, and write-back locations:
+  `references/finding-reverification.md`.
+
+## Verifying the deployed state
+
+- "Which version is actually deployed" is not answered by the deployment's image
+  tag: tags get reused and re-pushed, so the declared tag and the running code can
+  disagree. Evidence order: the pod's imageID → the registry's newest manifest by
+  `created` → the md5 of image-layer files against the same path inside the
+  container.
+- Compare content md5, not commit ids: the same change is often committed once per
+  branch (same content, different parents, minutes apart). "The tag is not on this
+  branch" does not mean the version is wrong.
+- When tag and content contradict each other (tag NOT_FOUND while the pod runs, or
+  the tag maps to commit A while the container matches commit B), record
+  "deployment version identifier is untrustworthy" for operations and take the
+  container content as the acceptance baseline.
+- If an upgrade turns runtime-created tables into "the table must already exist",
+  confirm each table exists **and has data**; verify with the next scheduling round
+  rather than waiting for a data change, and record the old tag as the rollback
+  point.
+- Commands and the reading table: `references/version-source-sync.md`.
 
 ## Inputs
 
@@ -48,7 +91,7 @@ case, and automation assets under their owning scope and track; release
 artifacts reference those assets instead of copying them.
 
 ```bash
-python3 tools/copy_template.py \
+python -m tools.copy_template \
   --run-id <run-id> \
   --template acceptance-plan \
   --producer-phase "Acceptance Plan" \
@@ -57,7 +100,7 @@ python3 tools/copy_template.py \
 ```
 
 ```bash
-python3 tools/validate_artifact.py \
+python -m tools.validate_artifact \
   --artifact-file <artifact-root>/releases/<release>/acceptance-plan.md \
   --artifact-type acceptance_plan \
   --artifact-id ACC-PLAN-001

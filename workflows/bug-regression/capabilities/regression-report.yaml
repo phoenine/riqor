@@ -4,7 +4,8 @@ title: Produce a regression report
 workflow: bug-regression
 phase: Regression Report
 requires:
-  all: [regression_plan, execution_record]
+  all: [regression_plan]
+optional: [execution_record]
 produces: [regression_report]
 skill: reporting
 side_effect: false

@@ -11,10 +11,12 @@ build/
 .env.*
 !.env.example
 !.env.example.tmpl
-runs/*
-!runs/.gitkeep
-!runs/example-shop-platform/
-!runs/example-shop-platform/artifacts/
-!runs/example-shop-platform/artifacts/*.json
 outputs/*
 !outputs/.gitkeep
+# The sample workspace ships its knowledge index as documentation; runs and
+# artifact content stay untracked.
+!outputs/shop-platform/
+outputs/shop-platform/*
+!outputs/shop-platform/knowledge/
+!outputs/shop-platform/knowledge/**
+outputs/**/*.lock

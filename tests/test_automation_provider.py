@@ -14,6 +14,7 @@ from tools.automation_provider import (
 from tools.bootstrap import init_project
 from tools.contracts import load_yaml
 from tools.doctor import run_doctor
+from helpers import seed_automation_repository
 
 
 class AutomationProviderTests(unittest.TestCase):
@@ -26,8 +27,8 @@ class AutomationProviderTests(unittest.TestCase):
                 name="IoT Ops",
                 tracks=["default"],
                 default_track="default",
-                automations=["api"],
             )
+            seed_automation_repository(root, "iot-ops")
             profile_path = root / result.profile_path
             profile = load_yaml(profile_path)
             binding = load_automation_provider(

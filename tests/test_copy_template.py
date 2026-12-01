@@ -50,7 +50,6 @@ class CopyTemplateTests(unittest.TestCase):
                     producer_phase="Requirement Specification",
                     artifact_id="REQ-SPEC-001",
                     source_artifact=["PRD-001"],
-                    evidence=["feishu:doc-001"],
                     validation_status="pending",
                     overwrite=False,
                     allow_external_destination_for_tests=True,
@@ -66,7 +65,7 @@ class CopyTemplateTests(unittest.TestCase):
             state = json.loads((runs_root / "demo" / "state.json").read_text(encoding="utf-8"))
             self.assertEqual(state["artifacts"][0]["id"], "REQ-SPEC-001")
             self.assertEqual(state["artifacts"][0]["source_artifacts"], ["PRD-001"])
-            self.assertEqual(state["artifacts"][0]["evidence"], ["feishu:doc-001"])
+            self.assertNotIn("evidence", state["artifacts"][0])
 
     def test_existing_destination_requires_overwrite(self):
         with TemporaryDirectory() as tmp:

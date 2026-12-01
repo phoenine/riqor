@@ -21,7 +21,7 @@ REQ/RISK/TP/TC/AUTO 追溯关系。
 
 ```bash
 python -m tools.agent_next prepare-automation \
-  --project config/projects/<project-id>.yaml \
+  --project config/<project-id>.yaml \
   --classification-artifact <classification-id> \
   --test-cases-artifact <test-cases-id> \
   --implementation-artifact <implementation-id> \

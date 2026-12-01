@@ -25,6 +25,7 @@ class DistributionTests(unittest.TestCase):
         )
         for package in ("config", "schemas", "skills", "templates", "workflows"):
             self.assertIn(package, setuptools["package-data"])
+        self.assertEqual(setuptools["package-data"]["config"], ["project.example.yaml"])
 
     def test_wheel_can_initialize_and_doctor_a_fresh_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -36,6 +37,16 @@ class DistributionTests(unittest.TestCase):
                 self.skipTest("uv is required for the wheel smoke test")
             build_environment = os.environ.copy()
             build_environment["UV_CACHE_DIR"] = str(temporary_root / "uv-cache")
+            source = temporary_root / "source"
+            source.mkdir()
+            for filename in ("pyproject.toml", "README.md", "LICENSE"):
+                shutil.copyfile(ROOT / filename, source / filename)
+            for directory in ("tools", "schemas", "config", "skills", "templates", "workflows"):
+                shutil.copytree(
+                    ROOT / directory, source / directory,
+                    ignore=shutil.ignore_patterns("__pycache__", ".env", ".env.*"),
+                )
+            (source / "config" / "local-project-fixture.yaml").write_text("project: local\n", encoding="utf-8")
             build = subprocess.run(
                 [
                     uv,
@@ -44,7 +55,7 @@ class DistributionTests(unittest.TestCase):
                     "--out-dir",
                     str(distribution),
                 ],
-                cwd=ROOT,
+                cwd=source,
                 env=build_environment,
                 check=False,
                 capture_output=True,
@@ -62,6 +73,10 @@ class DistributionTests(unittest.TestCase):
             installed = temporary_root / "installed"
             with zipfile.ZipFile(wheel) as archive:
                 names = set(archive.namelist())
+                self.assertEqual(
+                    {name for name in names if name.startswith("config/") and name.endswith((".yaml", ".yml"))},
+                    {"config/project.example.yaml"},
+                )
                 self.assertIn("schemas/project-profile.schema.json", names)
                 self.assertIn("schemas/automation-provider.schema.json", names)
                 self.assertIn("schemas/workflow.schema.json", names)
@@ -70,7 +85,6 @@ class DistributionTests(unittest.TestCase):
                 self.assertIn("workflows/feature-quality/workflow.yaml", names)
                 self.assertIn("skills/pytest-yaml-api/provider.yaml", names)
                 self.assertIn("skills/pytest-playwright-web/provider.yaml", names)
-                self.assertIn("config/automation-presets.yaml", names)
                 archive.extractall(installed)
 
             workspace = temporary_root / "workspace"
@@ -89,8 +103,6 @@ class DistributionTests(unittest.TestCase):
                     "wheel-smoke",
                     "--name",
                     "Wheel Smoke",
-                    "--automation",
-                    "api",
                 ],
                 cwd=workspace,
                 env=environment,
@@ -108,7 +120,7 @@ class DistributionTests(unittest.TestCase):
                     "--root",
                     str(workspace),
                     "--project",
-                    "config/projects/wheel-smoke.yaml",
+                    "config/wheel-smoke.yaml",
                 ],
                 cwd=workspace,
                 env=environment,
@@ -117,7 +129,7 @@ class DistributionTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
-            self.assertIn("OK capabilities 18", doctor.stdout)
+            self.assertIn("OK capabilities 23", doctor.stdout)
 
 
 if __name__ == "__main__":

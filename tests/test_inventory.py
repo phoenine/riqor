@@ -47,7 +47,7 @@ def artifact(
 
 
 def write_artifact(root: Path, name: str, metadata: dict) -> None:
-    path = root / "runs" / name / "artifacts" / f"{metadata['id']}.json"
+    path = root / "outputs/sample-project/runs" / name / "artifacts" / f"{metadata['id']}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     content = root / metadata["content_path"]
     content.parent.mkdir(parents=True, exist_ok=True)
@@ -75,7 +75,7 @@ class InventoryTests(unittest.TestCase):
             root = Path(temporary)
             metadata = artifact("REQ-BAD", "requirement_spec")
             metadata["revision"] = "not-a-number"
-            path = root / "runs/import/artifacts/REQ-BAD.json"
+            path = root / "outputs/sample-project/runs/import/artifacts/REQ-BAD.json"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(metadata), encoding="utf-8")
             report = load_inventory(root, PROFILE)
@@ -142,7 +142,7 @@ validation:
             metadata = artifact("REQ-001", "requirement_spec")
             metadata["run_id"] = "requirement-run"
             write_artifact(root, "requirement-run", metadata)
-            record_path = root / "runs/requirement-run/artifacts/REQ-001.json"
+            record_path = root / "outputs/sample-project/runs/requirement-run/artifacts/REQ-001.json"
             record = json.loads(record_path.read_text(encoding="utf-8"))
             from tools.run_state import sha256_file
 

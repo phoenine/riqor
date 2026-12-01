@@ -23,12 +23,17 @@ test-case-design may detect gaps, but must not silently redefine coverage.
 - If no routed Run exists, return to `agent-next` to create one.
 - `references/test-analysis-methodology.md` when creating or revising test
   points, risk coverage, impact coverage, or requirement-to-test traceability.
+- `references/performance-regression-verification.md` when the defect is a
+  timeout, scan-volume, or latency regression: comparison basis, same-environment
+  baseline, and the range the conclusion applies to.
 - `references/test-point-examples.md` when the expected output shape or
   analysis depth is unclear.
 - `references/source-code-verification.md` when risks, impacts, or test points
   depend on source behavior.
 - `references/bug-regression-rules.md` when the workflow is bug regression or
   the task starts from a defect/fix.
+- `references/file-import-and-encoding-probes.md` when the change touches file
+  import or export: file shape x parser strictness x encoding probe matrix.
 - `references/permission-risk.md` when the change touches users, roles,
   authorities, scopes, visibility, permissions, or access-controlled data.
 - Relevant knowledge under `knowledge/`
@@ -125,13 +130,93 @@ Test point fields are intentionally conditional:
   state transition, scenario, combination, regression, or risk-based analysis.
 - Include Evidence when claiming source-backed behavior.
 
+## Failure-masking patterns to write as risks
+
+When a change touches a write path, these patterns turn every backend failure
+into an apparent success. Record each as a risk, not as a code-review remark:
+
+- **Fire-and-forget endpoint**: the controller returns `void` or a bare 200 while
+  the real work runs in an async, transactional worker, usually batched.
+  Exceptions land in the async handler: one log line, no status, no metric. Each
+  batch commits or rolls back on its own, so partial updates are normal and
+  irreversible.
+- **Optimistic patch on the client**: the UI writes the submitted value into its
+  local model, then overlays it on freshly fetched data after a poll, reporting a
+  write the server never made.
+- **Divergent sibling paths for one action**: row-selected and select-all hit two
+  implementations whose SQL differs by one clause — one converts a sentinel to
+  NULL, the other writes the sentinel into a foreign key that has no such row.
+  Diff the two paths; the second one is the risk.
+
+## Risk review shape
+
+Risks are adjudicated one at a time: one-line 现象 → 机制 with `file:line` →
+实测 (this environment's numbers and how they were obtained) → 影响 → 判据 (what
+"correct" would be) → 定级建议, then exactly one decision point offering 2-3
+pickable dispositions. Do not dump the whole list at once, and do not append fix
+lists to a per-risk pass that only asks for identification.
+
+- When the user asks to run through every risk, batch it: measure all risks,
+  write every disposition back in one pass, present one consolidated table
+  (现象 / 机制 with file lines / 实测 / 判据 / 定级), and collect remaining decisions
+  at the end. One turn per risk after such a request reads as stalling.
+- Grading may come after measurement, but write-back must be immediate: with
+  "execute first, grade later", every risk still ends the pass with an
+  evidence-derived status and a decision note holding the numbers; only the level
+  stays open, and the report says which levels are pending.
+- A mechanism is a hypothesis until a measurement decomposes it. When evidence
+  splits cost into queries × per-query cost, write the corrected mechanism back;
+  a plausible claim from impact analysis can be wrong by an order of magnitude.
+- A scope premise written into a risk ("the existing objects are empty", "the
+  field is not implemented") must be measured (counts per group plus a difference
+  set against the template) before the impact column is written.
+
+## Adjudicated decisions delete the risk
+
+Once the user confirms a scope decision (a definition, a threshold, "exclude
+today"), that risk's uncertainty is gone: delete the whole `RISK-###` — do not
+downgrade it to `accepted` and do not leave it in the pending list. The boundary
+is residual impact, not the act of deciding: if a user-visible cost survives the
+decision (manual recovery, a prompt that contradicts expectations), keep the risk
+and rewrite it as a usability risk with its essence and decision note corrected.
+
+Deletion must cascade through every reference, or the lint reports dangling
+links: the detail section, the matrix row, the traceability row, the per-requirement
+risk column (`none` plus one line), the "risks converge to N" sentence, the
+downstream test-points risk column and coverage table, and every case whose
+`断言依据` says `risk_derived | RISK-###` (rewrite to `requirement | REQ-###` and
+turn the either/or expectation into the decided assertion). `validate_artifact.py`
+passes on the leftovers; only `traceability_lint.py` catches them. Also remove
+the decided rows from the pending-question table and every `（见 Q-00x）` pointer.
+
+When the user says "confirm it yourself", decide it from the implementation
+contract, the PRD acceptance criteria, or observed code behaviour, and record the
+basis and its effect on case expectations. Only genuinely product-level choices
+(priority, which definition to adopt, accepting a recovery cost) stay open.
+
+## Grading a gap needs a baseline
+
+Before calling a completeness gap a defect introduced by the change (missing i18n
+key across locales, missing column in an export, missing marker in a template),
+compute per-target completeness against the reference target. If the other
+targets were already far behind, the new gap is not a new deviation: dismiss it
+and mention it as a release note. When an earlier judgment flips, name the
+evidence that overturned it — silent reversals get challenged.
+
+## Review rounds answer "does it still hold"
+
+When asked whether the risks still exist, answer per risk with current state
+(still there / resolved / reclassified, which evidence overturned it, current
+level), not by restating the previous text. Measure once per risk with a
+repeatable probe against the target environment before deciding the state.
+
 ## Traceability Lint
 
 Test Points are the coverage authority. Before presenting Risk Analysis or Test
 Design as complete, run the Run-scoped lint after artifact validation:
 
 ```bash
-python3 tools/traceability_lint.py --state runs/<run-id>/state.json
+python -m tools.traceability_lint --state outputs/<project>/runs/<run-id>/state.json
 ```
 
 The lint must resolve internal `REQ`, `RISK`, `TP`, `TC`, `BR`, and `Q`
@@ -151,21 +236,21 @@ Project Profile `artifacts.root` and scope. Use the owning track recorded in Run
 State; never route from a product name embedded in this Skill.
 
 ```bash
-python3 tools/copy_template.py \
+python -m tools.copy_template \
   --run-id <run-id> \
   --template change-scope \
   --producer-phase "Change Scope" \
   --artifact-id CHANGE-SCOPE-001 \
-  --destination <artifact-root>/<scope>/regression/<bug-id>-change-scope.md
+  --destination outputs/<project>/bugs/<bug>/change-scope.md
 ```
 
 ```bash
-python3 tools/copy_template.py \
+python -m tools.copy_template \
   --run-id <run-id> \
   --template risk-analysis \
   --producer-phase "Impact Analysis" \
   --artifact-id IMPACT-001 \
-  --destination <artifact-root>/<scope>/regression/<bug-id>-impact-analysis.md
+  --destination outputs/<project>/bugs/<bug>/risk-analysis.md
 ```
 
 ## Do Not

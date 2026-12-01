@@ -17,6 +17,7 @@ phases:
       artifact_types: [change_scope]
       knowledge: true
       repository_evidence: true
+      require_note_prefixes: ["knowledge_impact:"]
   - name: Impact Analysis
     document: phases/03-impact-analysis.md
     gate:

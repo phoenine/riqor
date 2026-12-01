@@ -1,0 +1,13 @@
+schema_version: 1
+id: feature-test-report
+title: Produce feature testing closeout report
+workflow: feature-quality
+phase: Optional Test Report
+requires:
+  all: [execution_record]
+optional: [bug_report]
+produces: [run_summary]
+side_effect: false
+action_class: local_write
+skill: reporting
+template: run-summary

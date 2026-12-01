@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import argparse
-import json
 import re
 from pathlib import Path
 from typing import Any
@@ -26,27 +24,6 @@ def parse_markdown_case_file(path: Path, source_root: Path | None = None) -> lis
     source_root = source_root or path.parent
     blocks = _split_case_blocks(text)
     return [_parse_case_block(block, line, path, source_root) for block, line in blocks]
-
-
-def write_raw_spec_file(case_file: Path, output_dir: Path, source_root: Path | None = None) -> Path:
-    output_dir.mkdir(parents=True, exist_ok=True)
-    source_root = source_root or case_file.parent
-    cases = parse_markdown_case_file(case_file, source_root=source_root)
-    payload = {
-        "source_file": _relative_source(case_file, source_root),
-        "case_count": len(cases),
-        "cases": cases,
-    }
-    out = output_dir / f"{case_file.stem}.json"
-    out.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return out
-
-
-def write_raw_specs(cases_dir: Path, output_dir: Path) -> list[Path]:
-    written: list[Path] = []
-    for case_file in sorted(cases_dir.glob("*.md")):
-        written.append(write_raw_spec_file(case_file, output_dir, source_root=cases_dir))
-    return written
 
 
 def _split_case_blocks(text: str) -> list[tuple[str, int]]:
@@ -261,23 +238,3 @@ def _relative_source(path: Path, root: Path) -> str:
         return path.relative_to(root).as_posix()
     except ValueError:
         return path.as_posix()
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--cases-dir", type=Path)
-    group.add_argument("--case-file", type=Path)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-
-    if args.case_file:
-        written = [write_raw_spec_file(args.case_file, args.output, source_root=args.case_file.parent)]
-    else:
-        written = write_raw_specs(args.cases_dir, args.output)
-    print(f"written={len(written)} output={args.output}")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

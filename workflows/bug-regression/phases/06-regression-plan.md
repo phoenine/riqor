@@ -18,13 +18,16 @@ when project-specific test data requires a Profile data-preparation Skill
 `case-writing-rules.md`, then `validate_test_cases.py`.
 
 ```bash
-python3 tools/copy_template.py \
+python -m tools.copy_template \
   --run-id <run-id> \
   --template test-cases \
   --producer-phase "Regression Plan" \
   --artifact-id TC-BUG-001 \
-  --destination <artifact-root>/<scope>/test-cases/bug-<id>-regression-cases.md
+  --destination outputs/<project>/bugs/<bug>/test-cases.md
 ```
+
+The run must already exist under `outputs/<project>/runs/<run-id>`. Pass
+`--runs-root outputs/<project>/runs` when it does not.
 
 **Gate:** 策略、环境、确认项齐备前不执行。
 

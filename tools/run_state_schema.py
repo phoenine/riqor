@@ -6,8 +6,10 @@ from typing import Any
 
 
 LEGACY_SCHEMA_VERSION = 1
-PREVIOUS_SCHEMA_VERSION = 2
-CURRENT_SCHEMA_VERSION = 3
+SCHEMA_VERSION_2 = 2
+SCHEMA_VERSION_3 = 3
+PREVIOUS_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 
 
 def detect_schema_version(state: dict[str, Any]) -> int | None:

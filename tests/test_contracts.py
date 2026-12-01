@@ -38,6 +38,20 @@ class ProjectProfileTests(unittest.TestCase):
         errors = validate_project_profile(profile)
         self.assertTrue(any("Additional properties" in error for error in errors))
 
+    def test_profile_without_tracks_passes(self) -> None:
+        profile = deepcopy(VALID_PROFILE)
+        profile["project"].pop("tracks")
+        profile["project"].pop("default_track")
+        self.assertEqual(validate_project_profile(profile), [])
+
+    def test_default_track_requires_tracks(self) -> None:
+        profile = deepcopy(VALID_PROFILE)
+        profile["project"].pop("tracks")
+        self.assertIn(
+            "project.default_track: requires project.tracks",
+            validate_project_profile(profile),
+        )
+
     def test_default_track_must_be_declared(self) -> None:
         profile = deepcopy(VALID_PROFILE)
         profile["project"]["default_track"] = "mobile"

@@ -1,4 +1,6 @@
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -6,6 +8,7 @@ from helpers import load_tool
 
 
 traceability_lint = load_tool("traceability_lint")
+ROOT = Path(__file__).resolve().parents[1]
 
 
 TEST_POINTS_WITH_DANGLING_REFERENCE = """# 测试点
@@ -213,5 +216,76 @@ class TraceabilityLintTests(unittest.TestCase):
             self.assertTrue(any("AUTO-999 NOT FOUND" in error for error in errors), errors)
 
 
+class CaseTraceabilityAuditTests(unittest.TestCase):
+    def audit(self, points: str, cases: str) -> subprocess.CompletedProcess[str]:
+        with TemporaryDirectory() as tmp:
+            scope = Path(tmp)
+            (scope / "test-points.md").write_text(points, encoding="utf-8")
+            (scope / "test-cases.md").write_text(cases, encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(ROOT / "skills/test-case-design/scripts/audit_case_traceability.py"), tmp],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+            )
+
+    def test_accepts_core_test_point_heading_and_table_definitions(self):
+        result = self.audit(
+            "## 测试点列表\n| TP-001 | 登录 |\n### TP-1000 退出\n",
+            "### TC-001：登录退出\n可追溯关系：TP-001、TP-1000\n",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_prose_after_gap_section_does_not_cover_a_test_point(self):
+        result = self.audit(
+            "## 测试点列表\n| TP-001 | 登录 |\n"
+            "## 覆盖缺口\n无\n## 附注\n之后再看 TP-001。\n",
+            "### TC-001：登录\n",
+        )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("TP 无用例且未在缺口段登记: TP-001", result.stdout)
+
+    def test_only_exact_ids_in_gap_sections_cover_unplanned_points(self):
+        result = self.audit(
+            "## 测试点列表\n| TP-001 | 登录 |\n| TP-0010 | 退出 |\n",
+            "### TC-001：登录\n## 覆盖缺口\nTP-0010 缺少环境。\n",
+        )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("TP 无用例且未在缺口段登记: TP-001\n", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class DefinitionScopeTests(unittest.TestCase):
+    def test_traceability_table_references_do_not_redefine_source_ids(self) -> None:
+        text = """# 需求说明书
+
+## 来源与证据
+
+### 业务来源
+
+| 来源 ID | 类型 | 链接 | 说明 |
+|---|---|---|---|
+| SRC-001 | PRD | docs/prd.md | 唯一来源 |
+
+## 需求明细
+
+### REQ-001 示例需求
+
+**需求陈述**：一个可判定的结果
+
+## 可追溯关系
+
+| 上游 Feature / 精确来源 | 用户故事 | Atomic Requirement | 业务规则 | 后续风险 / 测试点 | 覆盖状态 |
+|---|---|---|---|---|---|
+| SRC-001 | US-001 | REQ-001 | BR-001 | 待生成 | 待覆盖 |
+"""
+        definitions = traceability_lint.extract_definitions(text, "requirement_spec")
+        identifiers = [identifier for identifier, _line in definitions]
+        self.assertEqual(identifiers.count("SRC-001"), 1)
+        self.assertEqual(identifiers.count("REQ-001"), 1)

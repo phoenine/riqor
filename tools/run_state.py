@@ -7,17 +7,50 @@ import argparse
 import hashlib
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from paths import AGENT_NEXT_ROOT, as_logical_path, resolve_repo_path  # noqa: E402
-from phases import normalize_phase, workflow_readme_path  # noqa: E402
-from run_state_schema import CURRENT_SCHEMA_VERSION, detect_schema_version  # noqa: E402
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from jsonio import LockTimeoutError, file_lock, write_json_atomic  # noqa: E402
+    from paths import (  # noqa: E402
+        AGENT_NEXT_ROOT,
+        as_logical_path,
+        project_workspace,
+        require_safe_run_id,
+        resolve_repo_path,
+        resolve_run_dir,
+    )
+    from phases import normalize_phase, workflow_readme_path  # noqa: E402
+    from run_state_schema import CURRENT_SCHEMA_VERSION, detect_schema_version  # noqa: E402
+else:
+    from .jsonio import LockTimeoutError, file_lock, write_json_atomic
+    from .paths import (
+        AGENT_NEXT_ROOT,
+        as_logical_path,
+        project_workspace,
+        require_safe_run_id,
+        resolve_repo_path,
+        resolve_run_dir,
+    )
+    from .phases import normalize_phase, workflow_readme_path
+    from .run_state_schema import CURRENT_SCHEMA_VERSION, detect_schema_version
 
 
-DEFAULT_ROOT = AGENT_NEXT_ROOT / "runs"
 VALID_KNOWLEDGE_PLAN_STATUSES = {"pending", "not_needed", "proposed", "confirmed", "rejected"}
+
+
+def append_event(state: dict[str, Any], event_type: str, **fields: Any) -> None:
+    """Append one state-change record; v4 keeps the transition history here."""
+    event: dict[str, Any] = {
+        "at": datetime.now(timezone.utc).isoformat(),
+        "type": event_type,
+    }
+    for key, value in fields.items():
+        if value not in (None, ""):
+            event[key] = value
+    state.setdefault("events", []).append(event)
 
 
 def unique(values: list[str]) -> list[str]:
@@ -40,6 +73,11 @@ def default_state(run_id: str) -> dict[str, Any]:
         "entry": "",
         "workflow": "",
         "phase": "",
+        "goal": "",
+        "current_capability": "",
+        "plan": [],
+        "plan_scope": "",
+        "events": [],
         "required_skills": [],
         "loaded_skills": [],
         "skill_receipts": [],
@@ -65,6 +103,13 @@ def default_state(run_id: str) -> dict[str, Any]:
     }
 
 
+def run_scope_error(state: dict[str, Any], scope_id: str) -> str | None:
+    current = state.get("plan_scope")
+    if current and scope_id and current != scope_id:
+        return f"run {state['run_id']} belongs to scope {current}, not {scope_id}"
+    return None
+
+
 def load_state(path: Path, run_id: str) -> dict[str, Any]:
     if not path.exists():
         return default_state(run_id)
@@ -81,9 +126,40 @@ def load_state(path: Path, run_id: str) -> dict[str, Any]:
     return data
 
 
+def runs_directory(args: argparse.Namespace) -> Path:
+    """Where this invocation stores the run.
+
+    An existing workspace run wins. Otherwise ``--project-id`` creates
+    ``outputs/<project>/runs``. ``--runs-root`` is an explicit override.
+    The retired repository-level ``runs/`` directory is not a default.
+    """
+
+    require_safe_run_id(args.run_id)
+    if args.runs_root is not None:
+        base = resolve_repo_path(args.runs_root)
+        run_dir = base / args.run_id
+        if not run_dir.resolve().is_relative_to(base.resolve()):
+            raise ValueError(f"run id escapes runs root: {args.run_id}")
+        return base
+    existing = resolve_run_dir(AGENT_NEXT_ROOT, args.run_id)
+    if existing is not None:
+        return existing.parent
+    project_id = getattr(args, "project_id", None)
+    if not project_id:
+        raise ValueError(
+            "pass --project-id or --runs-root; run state lives under outputs/<project>/runs/"
+        )
+    return project_workspace(AGENT_NEXT_ROOT, project_id) / "runs"
+
+
 def update_state(args: argparse.Namespace) -> Path:
-    run_dir = resolve_repo_path(args.runs_root) / args.run_id
+    run_dir = runs_directory(args) / args.run_id
     state_path = run_dir / "state.json"
+    with file_lock(state_path):
+        return _update_locked_state(args, state_path)
+
+
+def _update_locked_state(args: argparse.Namespace, state_path: Path) -> Path:
     state = load_state(state_path, args.run_id)
 
     if args.entry:
@@ -99,6 +175,12 @@ def update_state(args: argparse.Namespace) -> Path:
         state["phase"] = normalize_phase(args.phase, entry)
 
     if getattr(args, "project_id", None):
+        existing_project = str(state.get("project_id", "")).strip()
+        if existing_project and existing_project != args.project_id:
+            raise ValueError(
+                f"run {args.run_id} belongs to project {existing_project}, "
+                f"not {args.project_id}"
+            )
         state["project_id"] = args.project_id
     if getattr(args, "track", []):
         state["tracks"] = unique(state.get("tracks", []) + args.track)
@@ -129,10 +211,18 @@ def update_state(args: argparse.Namespace) -> Path:
 
     if getattr(args, "repository", []):
         add_repositories(state, args.repository)
-    if getattr(args, "repository_evidence", []):
-        state["repository_evidence"].extend(parse_repository_evidence(value) for value in args.repository_evidence)
-    if getattr(args, "knowledge_used", []):
-        state["knowledge_used"].extend(parse_knowledge_used(value) for value in args.knowledge_used)
+    try:
+        from .run_access import apply_evidence
+    except ImportError:  # script mode
+        from run_access import apply_evidence
+
+    apply_evidence(
+        state,
+        knowledge_used=getattr(args, "knowledge_used", []) or [],
+        repository_evidence=getattr(args, "repository_evidence", []) or [],
+        traceability=getattr(args, "trace", []) or [],
+        notes=getattr(args, "note", []) or [],
+    )
     update_knowledge_plan(state, args)
     if getattr(args, "knowledge_proposed_update", []):
         state["knowledge_proposed_updates"] = upsert_by_path(
@@ -144,40 +234,51 @@ def update_state(args: argparse.Namespace) -> Path:
             state.get("confirmations", []),
             [parse_kv_record(value, required=["id", "action", "status"]) for value in args.confirmation],
         )
-    if getattr(args, "trace", []):
-        state["traceability"].extend(parse_kv_record(value, required=["from", "to", "relation"]) for value in args.trace)
+
     if getattr(args, "gate_result", []):
         state["gate_results"].extend(json.loads(value) for value in args.gate_result)
-    if getattr(args, "note", []):
-        state["notes"] = unique(state.get("notes", []) + args.note)
 
-    run_dir.mkdir(parents=True, exist_ok=True)
-    with state_path.open("w", encoding="utf-8") as fh:
-        json.dump(state, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
+
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    # This writer is the incremental authoring path: a run is filled in over
+    # several ``record`` calls and completed by the stage gate, so the whole
+    # document is not required to validate yet. The write is still atomic.
+    write_json_atomic(state_path, state)
     return state_path
 
 
 def parse_csv(value: str) -> list[str]:
+    """Split a list field. ``|`` is the separator because ``,`` separates keys."""
+
     if not value:
         return []
-    return [item.strip() for item in value.split(",") if item.strip()]
+    return [item.strip() for item in value.split("|") if item.strip()]
+
+
+LIST_VALUE_KEYS = {"references", "supports", "used_for", "source_artifacts", "evidence"}
 
 
 def parse_kv_record(value: str, required: list[str] | None = None) -> dict[str, Any]:
     record: dict[str, Any] = {}
+    last_key = ""
     for part in value.split(","):
         if not part.strip():
             continue
         if "=" not in part:
-            raise ValueError(f"expected key=value segment in: {value}")
+            message = f"expected key=value segment in {value!r}, got {part.strip()!r}"
+            if last_key in LIST_VALUE_KEYS:
+                message += (
+                    f"; {last_key!r} takes a list, so separate its values with '|'"
+                )
+            raise ValueError(message)
         key, raw = part.split("=", 1)
         key = key.strip()
         raw = raw.strip()
-        if key in {"references", "supports", "used_for", "source_artifacts", "evidence"}:
+        if key in LIST_VALUE_KEYS:
             record[key] = parse_csv(raw)
         else:
             record[key] = raw
+        last_key = key
     for key in required or []:
         if key not in record or record[key] == "" or record[key] == []:
             raise ValueError(f"missing required key {key!r} in: {value}")
@@ -326,7 +427,11 @@ def upsert_skill_receipts(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", required=True)
-    parser.add_argument("--runs-root", type=Path, default=DEFAULT_ROOT)
+    parser.add_argument(
+        "--runs-root",
+        type=Path,
+        help="Explicit runs directory. Omit it to use outputs/<project>/runs.",
+    )
     parser.add_argument("--project-id", help="Project Profile project.id for this run.")
     parser.add_argument("--track", action="append", default=[], help="Project-defined owning track; repeatable.")
     parser.add_argument("--release-scope-track", action="append", default=[])
@@ -361,7 +466,11 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    path = update_state(parse_args())
+    try:
+        path = update_state(parse_args())
+    except (ValueError, LockTimeoutError, OSError) as exc:
+        print(f"ERROR {exc}", file=sys.stderr)
+        return 1
     print(path)
     return 0
 

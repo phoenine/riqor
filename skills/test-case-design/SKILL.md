@@ -29,8 +29,14 @@ Read these in order every time you generate or supplement test cases:
    unplanned coverage handling, and coverage match statuses.
 4. **`references/case-writing-rules.md`** — title format, business language,
    validity rules. Record this path in `knowledge_used` before writing cases.
-5. `references/test-case-examples.md` when the expected case shape is unclear.
-6. `templates/artifacts/test-cases.md.tmpl` — heading and field layout
+5. `templates/artifacts/test-cases.md.tmpl` for heading and field layout, and
+   `references/test-case-examples.md` when the expected case shape is unclear.
+6. `references/manual-test-data-kit.md` when the deliverable includes manual
+   test data: file shapes, size risks, and what must not be clicked.
+7. From the repository root, run
+   `python skills/test-case-design/scripts/audit_case_traceability.py <artifact-dir>`
+   on the completed case set. It reports dangling references, uncovered test
+   points, summary count drift, and duplicate `DATA-` IDs.
 
 Do not write test cases from memory or chat prose alone. The reference defines
 the required title format and forbids API parameter names in titles.
@@ -59,7 +65,7 @@ automation; do not redefine the scope during matching.
 2. Record knowledge use:
 
 ```bash
-python3 tools/run_state.py \
+python -m tools.run_state \
   --run-id <run-id> \
   --knowledge-used path=skills/test-case-design/references/test-case-design-methodology.md,purpose=tp-to-tc-instantiation-rules \
   --knowledge-used path=skills/test-case-design/references/coverage-review-rules.md,purpose=tp-to-tc-coverage-review \
@@ -86,12 +92,12 @@ python3 tools/run_state.py \
    template sections from `copy_template.py`; identity and lineage stay in the Run Artifact record:
 
 ```bash
-python3 tools/copy_template.py \
+python -m tools.copy_template \
   --run-id <run-id> \
   --template test-cases \
   --producer-phase "<phase>" \
   --artifact-id TC-SET-001 \
-  --destination <bug-output-root>/test-cases/<bug-id>-regression-cases.md
+  --destination outputs/<project>/bugs/<bug>/test-cases.md
 ```
 
 7. Write cases using **`### TC-001：业务描述`** headings (full-width colon `：`
@@ -117,14 +123,23 @@ python3 tools/copy_template.py \
 - Every expected result has a matching `断言依据` entry in `<type> | <source>`
   form. Tester-derived checks remain `risk_derived` or `hypothesis`; they are
   not presented as requirement assertions.
+- The type is bound to a source prefix by the validator, so settle the column
+  before drafting. In a bug-regression run there is no `REQ-###`, `BR-###`, or
+  `TP-###`: the only types whose prefix check can pass are
+  `contract | <document, endpoint, or path:line locator>` — use it for the
+  ticket's own stated expectations, quoting its section or step number — and
+  `risk_derived | RISK-###` for the tester's own inference. `requirement |
+  <ticket number>` and `business_rule | <interface path>` both fail
+  `validate_test_cases.py`; retrofitting the column per row is the usual cause
+  of a late red.
 - Unplanned `TC without TP` is preserved only when justified by historical,
   bug-regression, acceptance, or coverage-gap evidence.
 
 9. Validate before marking the phase complete:
 
 ```bash
-python3 tools/validate_test_cases.py --case-file <path-to-case-file>
-python3 tools/traceability_lint.py --state runs/<run-id>/state.json
+python -m tools.validate_test_cases --case-file <path-to-case-file>
+python -m tools.traceability_lint --state outputs/<project>/runs/<run-id>/state.json
 ```
 
 10. Fix all validation and traceability errors; then run `stage_gate.py`. Never
@@ -148,6 +163,70 @@ Coverage Gap: TP-007 declares Boundary coverage, but its Coverage Intent only
 mentions the minimum boundary. Return to Test Analysis to confirm maximum and
 out-of-range coverage before generating extra cases.
 ```
+
+## Before declaring a coverage gap
+
+Search in this order and name the surface you searched in the artifact — a `gap`
+verdict is only credible with its search recorded:
+
+1. Per-component risk reports under the project's release `risks/` tree; they
+   often already name the failure mode with code lines and repro steps.
+2. Historical manual cases under `acceptance-tests/{cases,pages}` — match on the
+   page or component, not on the bug subject.
+3. Recent feature suites under `features/*/test-cases.md`.
+4. Automation repositories from the Project Profile, grepping the service prefix
+   and component name; exclude `.venv/`, `site-packages/`, and `.pytest_cache/`
+   first, and do not count a shared prefix constant as a case.
+
+Two rules change the verdict: a risk report is risk identification, not coverage
+(store `gap` and cite its repro steps as the assertion basis), and when one entry
+of a risk list *is* the defect under regression, call it the target of this fix
+and keep the sibling entries in the regression set as open risks.
+
+## Preconditions name the acceptance environment
+
+A precondition fixes where the assertion is proven, so it must name what the
+acceptance target demands. Assertions whose value is the deployed topology
+(cross-service links, multi-replica safety, live data contracts) require the
+deployment; only genuinely contract-level assertions (ID encoding, wire format,
+fixed routing) may use a build or repository environment. A self-provisioned
+stand-in (temporary database, mock MQ, offline unit) is admissible only for the
+contract class, and the case must say so. Scan preconditions as one sequence
+across a scope: drifting from deployment to stand-in part-way through silently
+turns acceptance into dev self-regression.
+
+## Input boundaries must be reachable
+
+Before writing a case whose trigger is an empty selection, empty body, or invalid
+value, prove the input can reach the API from the product UI (`git grep` the i18n
+key or the handler). A client handler that alerts and never issues the request
+makes the case unreachable: do not write it — record the scenario as
+client-blocked with `file:line` and the prompt text, so nobody re-adds it or
+reports the missing validation as a defect.
+
+## Removing a case is a cross-artifact edit
+
+Deleting a case touches the case block, the count sentence in the summary, the
+TP coverage range, the risk-analysis traceability column, and the execution-record
+row that ran it. The traceability lint counts ids even inside prose: rewriting the
+row as `ER-053 (was TC-011, removed)` still fails with `TC-011 NOT FOUND`. Drop
+the number and describe the case by its title, keep the row with the verdict
+`record retained, not judged`, and state in the record which case was removed.
+
+## Restoring scope from a snapshot
+
+When the user re-opens a scope that was deleted, that is the inverse of a deletion,
+not a redesign: take the case block verbatim from the artifacts' backup snapshot
+(`.backup-<reason>-<date>/`), keep its `断言依据` locators and traceability line,
+and cascade the restore through the same five places plus the summary counts and
+the run summary. Never retype from memory — the contract locators drift.
+
+## Is this case worth keeping?
+
+Answer with the case's unique assertion surface, not with how hard it was to
+write: list the assertions only this case makes (a sign direction, one quadrant's
+mapping, one boundary), compare against the cases covering the same rule, and fold
+it into a decision table when the surface is a subset.
 
 ## Title Rules (summary)
 

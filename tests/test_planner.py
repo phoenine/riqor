@@ -31,8 +31,10 @@ PROFILE = {
 }
 
 
-def write_ready(root: Path, artifact_id: str, artifact_type: str, scope: str) -> None:
-    path = root / "runs" / artifact_id / "artifacts" / f"{artifact_id}.json"
+def write_ready(
+    root: Path, artifact_id: str, artifact_type: str, scope: str, *, status: str = "ready"
+) -> None:
+    path = root / "outputs/sample-project/runs" / artifact_id / "artifacts" / f"{artifact_id}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     metadata = {
         "schema_version": 1,
@@ -41,12 +43,12 @@ def write_ready(root: Path, artifact_id: str, artifact_type: str, scope: str) ->
         "project_id": "sample-project",
         "scope_id": scope,
         "tracks": ["web"],
-        "status": "ready",
+        "status": status,
         "revision": 1,
         "content_path": f"outputs/sample-project/content/{artifact_id}.md",
         "source_artifacts": [],
         "evidence": [],
-        "validation": {"status": "passed"},
+        "validation": {"status": "passed" if status == "ready" else "pending"},
     }
     content = root / metadata["content_path"]
     content.parent.mkdir(parents=True, exist_ok=True)
@@ -81,6 +83,68 @@ class PlannerTests(unittest.TestCase):
                     "test-case-design",
                 ],
             )
+            requirement = next(
+                step
+                for step in report.steps
+                if step.capability_id == "requirement-specification"
+            )
+            self.assertEqual(requirement.inputs, ("PRD-001@1",))
+
+    def test_two_ready_inputs_block_instead_of_picking_one(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_ready(root, "PRD-001", "prd", "checkout")
+            write_ready(root, "PRD-002", "prd", "checkout")
+            report = build_plan(
+                goal="test_cases",
+                scope_id="checkout",
+                inventory=load_inventory(root, PROFILE),
+                registry=self.registry,
+            )
+            self.assertFalse(report.ready)
+            self.assertTrue(
+                any(
+                    "multiple ready prd artifacts for scope checkout: "
+                    "PRD-001@1, PRD-002@1" in item
+                    for item in report.blockers
+                ),
+                report.blockers,
+            )
+
+    def test_chosen_input_resolves_the_ambiguity(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_ready(root, "PRD-001", "prd", "checkout")
+            write_ready(root, "PRD-002", "prd", "checkout")
+            report = build_plan(
+                goal="test_cases",
+                scope_id="checkout",
+                inventory=load_inventory(root, PROFILE),
+                registry=self.registry,
+                chosen_inputs=["PRD-002@1"],
+            )
+            self.assertTrue(report.ready, report.blockers)
+            first = report.steps[1]
+            self.assertIn("PRD-002@1", first.inputs)
+            self.assertNotIn("PRD-001@1", first.inputs)
+
+    def test_a_chosen_input_that_is_not_ready_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_ready(root, "PRD-001", "prd", "checkout")
+            write_ready(root, "PRD-002", "prd", "checkout", status="draft")
+            report = build_plan(
+                goal="test_cases",
+                scope_id="checkout",
+                inventory=load_inventory(root, PROFILE),
+                registry=self.registry,
+                chosen_inputs=["PRD-002@1"],
+            )
+            self.assertFalse(report.ready)
+            self.assertTrue(
+                any("chosen input is not a ready artifact" in item for item in report.blockers),
+                report.blockers,
+            )
 
     def test_capability_loading_reads_workflow_registry_once(self) -> None:
         with patch(
@@ -103,10 +167,17 @@ class PlannerTests(unittest.TestCase):
                 inventory=load_inventory(root, PROFILE),
                 registry=self.registry,
             )
-            self.assertNotIn(
-                "requirement-specification",
-                [step.capability_id for step in report.steps],
+            requirement_steps = [
+                step
+                for step in report.steps
+                if step.capability_id == "requirement-specification"
+            ]
+            self.assertEqual(len(requirement_steps), 1)
+            self.assertIn(
+                "gate phase Requirement Specification before the goal",
+                requirement_steps[0].reason,
             )
+            self.assertEqual(requirement_steps[0].reuse_artifacts, ("REQ-001@1",))
 
     def test_missing_external_input_blocks_plan(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -129,6 +200,28 @@ class PlannerTests(unittest.TestCase):
                 registry=self.registry,
             )
             self.assertTrue(any("missing external input prd" in item for item in report.blockers))
+
+    def test_regression_report_is_reachable_without_execution_record(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_ready(root, "BUG-001", "bug_report", "bug-1605")
+            write_ready(root, "REQ-001", "requirement_spec", "bug-1605")
+            write_ready(root, "RISK-001", "risk_analysis", "bug-1605")
+            write_ready(root, "TC-001", "test_cases", "bug-1605")
+            report = build_plan(
+                goal="regression_report",
+                scope_id="bug-1605",
+                inventory=load_inventory(root, PROFILE),
+                registry=load_capabilities(ROOT, "bug-regression"),
+            )
+        self.assertEqual(report.blockers, [])
+        self.assertTrue(report.ready)
+        last = report.steps[-1]
+        self.assertEqual(last.capability_id, "bug-regression-report")
+        execution = next(
+            step for step in report.steps if step.capability_id == "bug-execution-record"
+        )
+        self.assertIn("optional_skip:Execution:", execution.reason)
 
     def test_ready_goal_needs_no_steps(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -157,9 +250,56 @@ class PlannerTests(unittest.TestCase):
             self.assertEqual(report.blockers, [])
             self.assertEqual(
                 [step.capability_id for step in report.steps],
-                ["feature-intake", "automation-prepare"],
+                [
+                    "feature-intake",
+                    "requirement-specification",
+                    "document-risk-analysis",
+                    "test-case-design",
+                    "test-point-design",
+                    "automation-prepare",
+                ],
             )
             self.assertEqual(report.steps[-1].skill, "automation")
+            self.assertEqual(report.steps[-1].reason, "produce missing automation_implementation")
+
+    def test_plan_covers_the_decision_gate_before_the_report(self) -> None:
+        registry = load_capabilities(ROOT, workflow="bug-regression")
+        self.assertEqual(registry.errors, [])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_ready(root, "BUG-1", "bug_report", "checkout")
+            write_ready(root, "REQ-1", "requirement_spec", "checkout")
+            write_ready(root, "RISK-1", "risk_analysis", "checkout")
+            write_ready(root, "TC-1", "test_cases", "checkout")
+            report = build_plan(
+                goal="regression_report",
+                scope_id="checkout",
+                inventory=load_inventory(root, PROFILE),
+                registry=registry,
+            )
+            self.assertEqual(report.blockers, [])
+            ids = [step.capability_id for step in report.steps]
+            self.assertIn("bug-decision-gate", ids)
+            self.assertLess(ids.index("bug-decision-gate"), ids.index("bug-regression-plan"))
+            gate = report.steps[ids.index("bug-decision-gate")]
+            self.assertEqual(gate.reason, "gate phase Decision Gate before the goal")
+
+    def test_optional_phase_step_names_its_skip_note(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_ready(root, "PRD-1", "prd", "checkout")
+            report = build_plan(
+                goal="run_summary",
+                scope_id="checkout",
+                inventory=load_inventory(root, PROFILE),
+                registry=self.registry,
+            )
+            self.assertEqual(report.blockers, [])
+            ids = [step.capability_id for step in report.steps]
+            self.assertIn("feature-bug-report", ids)
+            self.assertIn("feature-test-report", ids)
+            bug_report = report.steps[ids.index("feature-bug-report")]
+            self.assertIn("optional_skip:Optional Bug Report:", bug_report.reason)
 
     def test_stale_artifact_is_planned_for_regeneration(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -167,7 +307,7 @@ class PlannerTests(unittest.TestCase):
             write_ready(root, "PRD-001", "prd", "checkout")
             write_ready(root, "REQ-001", "requirement_spec", "checkout")
             write_ready(root, "RISK-001", "risk_analysis", "checkout")
-            risk_path = root / "runs/RISK-001/artifacts/RISK-001.json"
+            risk_path = root / "outputs/sample-project/runs/RISK-001/artifacts/RISK-001.json"
             risk = json.loads(risk_path.read_text(encoding="utf-8"))
             risk["status"] = "stale"
             risk["validation"]["status"] = "pending"
@@ -182,9 +322,9 @@ class PlannerTests(unittest.TestCase):
             self.assertEqual(report.blockers, [])
             self.assertEqual(
                 [step.capability_id for step in report.steps],
-                ["feature-intake", "document-risk-analysis"],
+                ["feature-intake", "requirement-specification", "document-risk-analysis"],
             )
-            self.assertIn("risk_analysis (stale)", report.steps[1].reason)
+            self.assertIn("risk_analysis (stale)", report.steps[2].reason)
 
     def test_multiple_producers_block_instead_of_guessing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -346,6 +486,23 @@ class PlannerTests(unittest.TestCase):
                 [step.capability_id for step in report.steps],
                 ["custom-intake", "custom-review"],
             )
+
+    def test_plan_loads_the_workflow_tables_once(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_ready(root, "PRD-001", "prd", "checkout")
+            with patch(
+                "tools.workflow_registry.load_workflows",
+                wraps=workflow_registry.load_workflows,
+            ) as load_workflows:
+                report = build_plan(
+                    goal="test_cases",
+                    scope_id="checkout",
+                    inventory=load_inventory(root, PROFILE),
+                    registry=self.registry,
+                )
+        self.assertEqual(report.blockers, [])
+        self.assertLessEqual(load_workflows.call_count, 2)
 
 
 if __name__ == "__main__":

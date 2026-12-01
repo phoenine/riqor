@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from .contracts import validate_artifact
 from .run_state import sha256_file
+from .paths import workspace_relative, project_workspace, run_state_file
 
 
 @dataclass
@@ -45,8 +47,9 @@ class InventoryReport:
 
 
 def artifact_root_for(profile: dict[str, Any]) -> Path:
-    project_id = profile["project"]["id"]
-    return Path(profile.get("artifacts", {}).get("root", f"outputs/{project_id}"))
+    """The project's deliverables root, derived like every other workspace path."""
+
+    return workspace_relative(str(profile["project"]["id"]), profile)
 
 
 def _source_reference(value: str) -> tuple[str, int]:
@@ -56,14 +59,43 @@ def _source_reference(value: str) -> tuple[str, int]:
     return artifact_id, int(revision)
 
 
+def source_readiness_error(
+    reference: str, records_by_id: Mapping[str, ArtifactRecord]
+) -> str | None:
+    artifact_id, _, revision = reference.rpartition("@")
+    source = records_by_id.get(artifact_id)
+    if source is None:
+        return f"source artifact is missing or revision changed: {reference}"
+    if str(source.revision) != revision:
+        return (
+            f"source artifact is missing or revision changed: {reference} "
+            f"(current {artifact_id}@{source.revision})"
+        )
+    if source.effective_status != "ready":
+        return f"source artifact is not ready: {reference}"
+    return None
+
+
 def load_inventory(root: Path, profile: dict[str, Any]) -> InventoryReport:
+    return load_project_inventory(
+        root, profile["project"]["id"], artifact_root_for(profile),
+        project_tracks=(set(profile["project"]["tracks"]) if profile["project"].get("tracks") else None),
+    )
+
+
+def load_project_inventory(
+    root: Path, project_id: str, artifact_root: Path, *, project_tracks: set[str] | None = None
+) -> InventoryReport:
     root = root.resolve()
-    artifact_root = artifact_root_for(profile)
     report = InventoryReport(artifact_root=artifact_root)
-    project_id = profile["project"]["id"]
-    project_tracks = set(profile["project"]["tracks"])
     records_by_id: dict[str, ArtifactRecord] = {}
-    for path in sorted((root / "runs").glob("*/artifacts/*.json")):
+    workspace = project_workspace(
+        root,
+        project_id,
+        {"artifacts": {"root": Path(artifact_root).as_posix()}},
+    )
+    manifests = sorted((workspace / "runs").glob("*/artifacts/*.json"))
+    for path in manifests:
         relative_path = path.relative_to(root)
         try:
             artifact = json.loads(path.read_text(encoding="utf-8"))
@@ -80,7 +112,9 @@ def load_inventory(root: Path, profile: dict[str, Any]) -> InventoryReport:
         if artifact_errors:
             report.errors.extend(f"{relative_path}: {error}" for error in artifact_errors)
             continue
-        unknown_tracks = sorted(set(artifact["tracks"]) - project_tracks)
+        unknown_tracks = (
+            sorted(set(artifact["tracks"]) - project_tracks) if project_tracks is not None else []
+        )
         if unknown_tracks:
             report.errors.append(
                 f"{relative_path}: unknown project tracks: {', '.join(unknown_tracks)}"

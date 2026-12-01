@@ -1,0 +1,40 @@
+---
+id: {{domain}}/index
+title: {{domain}} 域索引
+type: index
+domains: [{{domain}}]
+sources: []
+related:
+  - path: {{domain}}
+    relation: belongs_to
+confidence: confirmed
+last_verified: "{{today}}"
+aliases: []
+extensions: {}
+---
+
+# {{domain}} 域（L2）
+
+一句话职责：把 `general` 换成你的第一个业务域，并写清它负责哪些业务行为。
+
+## 关键结论
+
+- 待补充：本域最重要的 2–3 条结论，每条一句话，并链到正文页。
+
+## 业务行为清单
+
+| 业务行为 | 页面 | 置信度 | 最后核对 |
+| --- | --- | --- | --- |
+| 待补充：一次可独立验收的业务行为 | — | — | — |
+
+规则：只列本域正文页，一行一个「一次业务行为」；新增或删除页面时同步本表。
+页面本身的 frontmatter 才是可信来源，本表是人的入口。
+
+## 不在这里的内容
+
+- 跨域流程写在主导域的 scenario 页，用 `depends_on` 指到其他域。
+- 无法给出 `revision` 的猜想写在 `../_gaps.md`，不写在这里。
+
+## 维护人
+
+- 待指定：<owner>（负责本域知识的复核与 `last_verified`）

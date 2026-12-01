@@ -1,0 +1,88 @@
+# {{project_name}} 知识库
+
+这是项目可复用的上下文层：给人和 Agent 提供「已确认、可回查、会过期」的业务知识。
+运行期证据留在 `runs/`，不要写进这里。
+
+## 分层
+
+```text
+knowledge/
+├── _index.md              L1 路由：按问题类型选最小知识集
+├── README.md              本文件：模型与流程
+├── _sources.yaml          来源登记（登记 ≠ 已确认）
+├── _gaps.md               已知缺口
+├── _page-template.md      页面模板（复制用，不参与校验）
+├── backlinks.md           由 depends_on 生成，勿手改
+└── domains/<domain>/
+    ├── _index.md          L2 域索引：关键结论 + 业务行为清单
+    └── <slug>.md          L3 正文页：一次业务行为
+```
+
+- **L1** 只做路由，不写结论。先看 `_index.md`，按问题类型挑最小页面集。
+- **L2** 是域的入口：域职责、关键结论、页面清单、维护人。
+- **L3** 的组织单位是「一次业务行为」（`type: scenario`），不是「一个术语」或「一个接口」。
+
+## 目录层级
+
+新增正文页后，域索引（L2 `domains/<domain>/_index.md`）必须列出它，否则 `doctor` 报 `L2 index does not list body page`；同时重新生成 `backlinks.md`。
+
+## 页面类型
+
+| type | 用途 |
+| --- | --- |
+| `scenario` | 一次业务行为（默认；一个页面只写一次可独立验收的行为） |
+| `term` / `business_rule` | 术语、持久业务规则 |
+| `user_flow` / `architecture` | 用户或系统流程、系统边界 |
+| `interface` / `data_model` | 对外契约、持久数据结构 |
+| `test_strategy` / `operation` | 可复用测试策略、运行与运维知识 |
+| `index` | 目录页（L1 / L2），不写业务结论 |
+
+## frontmatter 必填项
+
+`id`、`title`、`type`、`domains`、`sources`、`last_verified` 必填；`confidence` 建议写。
+字段与取值以仓库的 `schemas/knowledge-page.schema.json` 为准。
+
+- `id`：`<domain>/<slug>`，与页面路径对应。
+- `sources`：每条都要 `locator`（仓库路径或 wiki URL）+ `revision`（commit sha /
+  版本号 / 文件哈希），否则 doctor 报错。
+- `last_verified`：带引号的 `"YYYY-MM-DD"`——不加引号会被 YAML 解析成日期对象，
+  doctor 会报错；只写真正核对过来源的那一天。
+- 依赖关系只有两种：`related[].relation: belongs_to`（归属域，`path` 写域名字符串）
+  和 `depends_on`（直接依赖另一个知识页，`path` 写页面路径）。
+
+## proposal → confirm
+
+正文页不要凭聊天记录直接写。流程是：
+
+1. 需求阶段把候选知识写进 proposal（模板：仓库的
+   `templates/knowledge/knowledge-proposal.yaml.tmpl`），登记的页面类型只能是上表里
+   同一套枚举。
+2. `agent-next record --knowledge-proposal <file>` 记录候选，不落盘正文页。
+3. 用户确认后执行 `agent-next knowledge --project <profile> --run-id <run> --source-artifact <id> --confirm`，
+   页面写入 `knowledge/...`，并在 L1 的 `## Confirmed knowledge` 下追加链接。
+
+未确认的候选留在 proposal / `_gaps.md`，不要写成 `confidence: confirmed`。
+
+## backlinks 与 stale
+
+- `backlinks.md` 由 `depends_on` 生成，给出「谁依赖这一页」；医生检查它与实际关系一致：
+
+  ```bash
+  python -m tools.knowledge backlinks --root . --knowledge-root {{knowledge_root}}
+  ```
+
+- 过期检查按 `last_verified` 计算，默认 90 天：
+
+  ```bash
+  python -m tools.knowledge stale --root . --knowledge-root {{knowledge_root}} --days 90 --fail-on-stale
+  ```
+
+## 校验
+
+```bash
+agent-next doctor --project <profile>
+```
+
+doctor 会扫描本目录下所有 `*.md`；`_index.md`、`_gaps.md`、`README.md`、
+`_page-template.md`、`_sources.yaml`、`backlinks.md` 是骨架或生成态文件，不按正文页校验。
+空库只有骨架时 doctor 也应 OK。

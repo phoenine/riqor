@@ -1,92 +1,46 @@
 from __future__ import annotations
 
+try:  # imported as ``tools.<module>``
+    from .errors import AgentNextError
+except ImportError:  # imported as a flat module (scripts, tests)
+    from errors import AgentNextError
+
 import re
 import shutil
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
 import yaml
 
 from .contracts import REPOSITORY_ROOT, validate_project_profile
+from .environment import PROJECT_ENV_GROUPS
 
 
 PROJECT_ID_PATTERN = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 TRACK_PATTERN = re.compile(r"^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$")
-KNOWLEDGE_DIRECTORIES = (
-    "glossary",
-    "business-rules",
-    "user-flows",
-    "architecture",
-    "interfaces",
-    "data-model",
-    "test-strategy",
-    "operations",
+KNOWLEDGE_STARTER_DOMAIN = "general"
+KNOWLEDGE_SKELETON_FILES = (
+    ("_index.md", "index.md.tmpl"),
+    ("_gaps.md", "gaps.md.tmpl"),
+    ("README.md", "readme.md.tmpl"),
+    ("_page-template.md", "page-template.md.tmpl"),
 )
+KNOWLEDGE_DOMAIN_TEMPLATE = "domain-index.md.tmpl"
 WORKSPACE_RUNTIME_DIRECTORIES = ("config", "schemas", "skills", "templates", "workflows")
 
 
-class InitError(ValueError):
+class InitError(AgentNextError):
     """Raised when project initialization cannot safely complete."""
 
 
 @dataclass(frozen=True)
 class InitResult:
     profile_path: Path
+    env_template_path: Path
     knowledge_root: Path
     source_count: int
-
-
-def load_automation_presets() -> dict[str, dict[str, Any]]:
-    path = REPOSITORY_ROOT / "config" / "automation-presets.yaml"
-    try:
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
-        raise InitError(f"cannot load automation presets: {exc}") from exc
-    presets = document.get("presets") if isinstance(document, dict) else None
-    if not isinstance(presets, dict):
-        raise InitError("automation presets must contain a presets mapping")
-    return presets
-
-
-def _automation_configuration(
-    project_id: str,
-    selections: Sequence[str],
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    if len(set(selections)) != len(selections):
-        raise InitError("automation selections must be unique")
-    presets = load_automation_presets()
-    repositories: list[dict[str, Any]] = []
-    integrations: dict[str, Any] = {}
-    for selection in selections:
-        preset = presets.get(selection)
-        if not isinstance(preset, dict):
-            raise InitError(
-                f"unknown automation preset {selection!r}; available: "
-                + ", ".join(sorted(presets))
-            )
-        required = ("repository_suffix", "capability", "integration", "skill", "config")
-        missing = [key for key in required if key not in preset]
-        if missing:
-            raise InitError(
-                f"automation preset {selection!r} is missing: " + ", ".join(missing)
-            )
-        repository_id = f"{project_id}-{preset['repository_suffix']}"
-        repositories.append(
-            {
-                "id": repository_id,
-                "path": f"repositories/automation/{repository_id}",
-                "capabilities": [str(preset["capability"])],
-            }
-        )
-        integration_id = str(preset["integration"])
-        if integration_id in integrations:
-            raise InitError(f"duplicate automation integration: {integration_id}")
-        integrations[integration_id] = {
-            "skill": str(preset["skill"]),
-            "config": dict(preset["config"]),
-        }
-    return repositories, integrations
 
 
 def _render_template(name: str, values: dict[str, str]) -> str:
@@ -96,6 +50,12 @@ def _render_template(name: str, values: dict[str, str]) -> str:
     for key, value in values.items():
         template = template.replace("{{" + key + "}}", value)
     return template
+
+
+def _sources_header(value: dict[str, str]) -> str:
+    """The comment block a knowledge source registry starts with."""
+    text = _render_template("sources.yaml.tmpl", value)
+    return text.split("schema_version:", 1)[0].rstrip("\n") + "\n"
 
 
 def _seed_workspace_runtime(root: Path) -> list[Path]:
@@ -126,7 +86,7 @@ def _validate_inputs(
     project_id: str,
     name: str,
     tracks: Sequence[str],
-    default_track: str,
+    default_track: str | None,
 ) -> None:
     if not PROJECT_ID_PATTERN.fullmatch(project_id):
         raise InitError(
@@ -134,15 +94,32 @@ def _validate_inputs(
         )
     if not name.strip():
         raise InitError("project name must not be empty")
-    if not tracks:
-        raise InitError("at least one track is required")
     if len(set(tracks)) != len(tracks):
         raise InitError("tracks must be unique")
     invalid_tracks = [track for track in tracks if not TRACK_PATTERN.fullmatch(track)]
     if invalid_tracks:
         raise InitError("invalid tracks: " + ", ".join(invalid_tracks))
-    if default_track not in tracks:
-        raise InitError("default track must be listed in tracks")
+    if default_track is not None:
+        if not tracks:
+            raise InitError("default track requires at least one track")
+        if default_track not in tracks:
+            raise InitError("default track must be listed in tracks")
+
+
+def _env_template_text(project_id: str) -> str:
+    lines = [
+        f"# Agent-next environment for project {project_id}",
+        "# Copy this file to `.env` in the same directory, then fill the values.",
+        "# Only this project's targets belong here; tool credentials (Zentao,",
+        "# GitLab, Lark) live in the repository root `.env` and are shared.",
+        "# This directory is git-ignored. Never commit real credentials.",
+        "",
+    ]
+    for group, variables in PROJECT_ENV_GROUPS.items():
+        lines.append(f"# {group}")
+        lines.extend(f"{name}=" for name in variables)
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def init_project(
@@ -150,20 +127,21 @@ def init_project(
     root: Path,
     project_id: str,
     name: str,
-    tracks: Sequence[str],
-    default_track: str,
+    tracks: Sequence[str] = (),
+    default_track: str | None = None,
     sources: Sequence[Path] = (),
-    automations: Sequence[str] = (),
 ) -> InitResult:
     root = root.resolve()
     if not root.is_dir():
         raise InitError(f"repository root does not exist: {root}")
     _validate_inputs(project_id, name, tracks, default_track)
 
-    profile_relative = Path("config") / "projects" / f"{project_id}.yaml"
-    knowledge_relative = Path("knowledge") / project_id
+    profile_relative = Path("config") / f"{project_id}.yaml"
     artifacts_relative = Path("outputs") / project_id
+    knowledge_relative = artifacts_relative / "knowledge"
+    env_template_relative = artifacts_relative / ".env.example"
     profile_path = root / profile_relative
+    env_template_path = root / env_template_relative
     knowledge_root = root / knowledge_relative
     if profile_path.exists():
         raise InitError(f"project profile already exists: {profile_relative}")
@@ -171,16 +149,11 @@ def init_project(
         raise InitError(f"knowledge root already exists: {knowledge_relative}")
 
     registered_sources = [_relative_source(root, source) for source in sources]
-    automation_repositories, automation_integrations = _automation_configuration(
-        project_id, automations
-    )
     profile = {
         "schema_version": 1,
         "project": {
             "id": project_id,
             "name": name.strip(),
-            "tracks": list(tracks),
-            "default_track": default_track,
         },
         "knowledge": {
             "root": knowledge_relative.as_posix(),
@@ -190,19 +163,14 @@ def init_project(
         "artifacts": {"root": artifacts_relative.as_posix()},
         "repositories": {
             "product": [],
-            "automation": automation_repositories,
+            "automation": [],
             "tools": [],
         },
-        "policies": {
-            "require_confirmation": [
-                "remote_write",
-                "shared_environment_execution",
-                "shared_data_mutation",
-            ]
-        },
     }
-    if automation_integrations:
-        profile["integrations"] = automation_integrations
+    if tracks:
+        profile["project"]["tracks"] = list(tracks)
+    if default_track:
+        profile["project"]["default_track"] = default_track
     profile_errors = validate_project_profile(profile)
     if profile_errors:
         raise InitError("generated profile is invalid: " + "; ".join(profile_errors))
@@ -214,27 +182,34 @@ def init_project(
         else "No background sources have been provided."
     )
     template_values = {
+        "today": datetime.now().date().isoformat(),
         "project_id": project_id,
         "project_name": name.strip(),
         "gaps_summary": gaps_summary,
+        "knowledge_root": knowledge_relative.as_posix(),
+        "domain": KNOWLEDGE_STARTER_DOMAIN,
     }
 
     created_knowledge = False
     created_profile = False
+    created_env_template = False
+    created_artifacts_root = False
     created_runtime: list[Path] = []
     try:
         created_runtime = _seed_workspace_runtime(root)
-        knowledge_root.mkdir(parents=True, exist_ok=False)
+        (root / artifacts_relative).mkdir(parents=True, exist_ok=False)
+        for directory in ("runs", "repositories/automation", "repositories/product", "repositories/tools"):
+            (root / artifacts_relative / directory).mkdir(parents=True, exist_ok=True)
+        knowledge_root.mkdir(parents=True, exist_ok=True)
         created_knowledge = True
-        for directory in KNOWLEDGE_DIRECTORIES:
-            category = knowledge_root / directory
-            category.mkdir()
-            (category / ".gitkeep").write_text("", encoding="utf-8")
-        (knowledge_root / "_index.md").write_text(
-            _render_template("index.md.tmpl", template_values), encoding="utf-8"
-        )
-        (knowledge_root / "_gaps.md").write_text(
-            _render_template("gaps.md.tmpl", template_values), encoding="utf-8"
+        for filename, template_name in KNOWLEDGE_SKELETON_FILES:
+            (knowledge_root / filename).write_text(
+                _render_template(template_name, template_values), encoding="utf-8"
+            )
+        domain_root = knowledge_root / "domains" / KNOWLEDGE_STARTER_DOMAIN
+        domain_root.mkdir(parents=True, exist_ok=True)
+        (domain_root / "_index.md").write_text(
+            _render_template(KNOWLEDGE_DOMAIN_TEMPLATE, template_values), encoding="utf-8"
         )
         sources_document = {
             "schema_version": 1,
@@ -245,7 +220,8 @@ def init_project(
             ],
         }
         (knowledge_root / "_sources.yaml").write_text(
-            yaml.safe_dump(sources_document, sort_keys=False, allow_unicode=True),
+            _sources_header(template_values)
+            + yaml.safe_dump(sources_document, sort_keys=False, allow_unicode=True),
             encoding="utf-8",
         )
 
@@ -254,9 +230,19 @@ def init_project(
             yaml.safe_dump(profile, sort_keys=False, allow_unicode=True), encoding="utf-8"
         )
         created_profile = True
+        env_template_path.parent.mkdir(parents=True, exist_ok=True)
+        created_artifacts_root = True
+        env_template_path.write_text(
+            _env_template_text(project_id), encoding="utf-8"
+        )
+        created_env_template = True
     except OSError as exc:
         if created_profile:
             profile_path.unlink(missing_ok=True)
+        if created_env_template:
+            env_template_path.unlink(missing_ok=True)
+        if created_artifacts_root and not any(env_template_path.parent.iterdir()):
+            env_template_path.parent.rmdir()
         if created_knowledge:
             shutil.rmtree(knowledge_root)
         for directory in reversed(created_runtime):
@@ -265,6 +251,7 @@ def init_project(
 
     return InitResult(
         profile_path=profile_relative,
+        env_template_path=env_template_relative,
         knowledge_root=knowledge_relative,
         source_count=len(registered_sources),
     )

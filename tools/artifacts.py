@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+try:  # imported as ``tools.<module>``
+    from .errors import AgentNextError
+except ImportError:  # imported as a flat module (scripts, tests)
+    from errors import AgentNextError
+
 import json
 import re
 from dataclasses import dataclass, field
@@ -8,15 +13,24 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .artifact_frontmatter import ARTIFACT_SPECS
+from .artifact_record import (
+    ArtifactRecordError,
+    manifest_relative_path,
+    read_manifest,
+    reconcile,
+    write_manifest,
+)
 from .contracts import validate_artifact
 from .copy_template import TEMPLATES, create_artifact_from_template, register_artifact
-from .inventory import ArtifactRecord, artifact_root_for, load_inventory
+from .inventory import ArtifactRecord, artifact_root_for, load_inventory, source_readiness_error
 from .planner import CapabilityRecord
-from .run_state import load_state as load_run_state, sha256_file
+from .jsonio import LockTimeoutError, file_lock, write_json_atomic
+from .run_state import load_state as load_run_state, run_scope_error, sha256_file
 from .stage_gate import check_state, write_gate_result
 from .validate_artifact import validate_artifact_file
 from .validate_test_cases import validate_test_case_file
 from .workflow_registry import WorkflowRegistryError, load_workflow
+from .paths import project_workspace, resolve_run_dir, run_state_file
 
 
 @dataclass(frozen=True)
@@ -47,15 +61,38 @@ class GateResult:
     marked_ready: bool = False
 
 
-class ArtifactActionError(ValueError):
+class ArtifactActionError(AgentNextError):
     """Raised when a local artifact lifecycle action is unsafe or invalid."""
 
 
+def planned_input_entry(record: ArtifactRecord) -> dict[str, Any]:
+    return {
+        "id": record.artifact_id,
+        "type": record.artifact_type,
+        "path": record.metadata["content_path"],
+        "producer_phase": "Registered Ready Input",
+        "inventory_revision": record.revision,
+        "source_artifacts": list(record.metadata["source_artifacts"]),
+        "validation": {"status": "passed"},
+    }
+
+
 def attach_artifact_inputs(
-    *, root: Path, run_id: str, records: Sequence[ArtifactRecord]
+    *,
+    root: Path,
+    run_id: str,
+    records: Sequence[ArtifactRecord],
+    profile: dict[str, Any] | None = None,
 ) -> None:
     """Expose ready inventory inputs to one Run State for gates and traceability."""
-    state_path = root.resolve() / "runs" / run_id / "state.json"
+    try:
+        state_path = run_state_file(root.resolve(), run_id, profile=profile)
+    except ValueError as exc:
+        raise ArtifactActionError(str(exc)) from exc
+    if state_path is None:
+        raise ArtifactActionError(
+            f"run {run_id} does not exist under outputs/<project>/runs"
+        )
     for record in records:
         if record.effective_status != "ready":
             raise ArtifactActionError(
@@ -68,7 +105,6 @@ def attach_artifact_inputs(
             destination=Path(str(record.metadata["content_path"])),
             producer_phase="Registered Ready Input",
             source_artifacts=list(record.metadata["source_artifacts"]),
-            evidence=[],
             validation_status="passed",
         )
         if not registered:
@@ -109,6 +145,42 @@ def load_template_registry(root: Path) -> TemplateRegistry:
     return registry
 
 
+def _resolve_sources(
+    inventory: Inventory,
+    metadata: dict[str, Any],
+    scope_id: str,
+    source_references: Sequence[str],
+) -> list[Any]:
+    """Resolve and check every ``id@revision`` this artifact depends on."""
+
+    records_by_reference = {
+        f"{item.artifact_id}@{item.revision}": item for item in inventory.records
+    }
+    sources = []
+    for reference in source_references:
+        record = records_by_reference.get(reference)
+        if record is None:
+            raise ArtifactActionError(f"source artifact is missing or revision changed: {reference}")
+        if record.effective_status != "ready":
+            raise ArtifactActionError(f"source artifact is not ready: {reference}")
+        if not metadata.get("cross_scope_inputs", False) and record.scope_id != scope_id:
+            raise ArtifactActionError(
+                f"cross-scope source is not allowed: {reference} belongs to {record.scope_id}"
+            )
+        sources.append(record)
+    source_types = {item.artifact_type for item in sources}
+    requires = metadata.get("requires", {})
+    missing = sorted(set(requires.get("all", [])) - source_types)
+    if missing:
+        raise ArtifactActionError("missing required source types: " + ", ".join(missing))
+    any_types = set(requires.get("any", []))
+    if any_types and not (any_types & source_types):
+        raise ArtifactActionError(
+            "one of these source types is required: " + ", ".join(sorted(any_types))
+        )
+    return sources
+
+
 def scaffold_artifact(
     *,
     root: Path,
@@ -119,9 +191,26 @@ def scaffold_artifact(
     source_references: Sequence[str],
     tracks: Sequence[str],
     run_id: str | None = None,
+    revise: bool = False,
 ) -> ScaffoldResult:
     root = root.resolve()
     metadata = capability.metadata
+    if run_id:
+        try:
+            state_path = run_state_file(root, run_id, profile=profile)
+        except ValueError as exc:
+            raise ArtifactActionError(str(exc)) from exc
+        if state_path is None:
+            raise ArtifactActionError(
+                f"run {run_id} does not exist under outputs/<project>/runs"
+            )
+        try:
+            state = load_run_state(state_path, run_id)
+        except (OSError, ValueError) as exc:
+            raise ArtifactActionError(f"invalid run state: {exc}") from exc
+        scope_error = run_scope_error(state, scope_id)
+        if scope_error:
+            raise ArtifactActionError(scope_error)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", artifact_id):
         raise ArtifactActionError("artifact id contains unsafe characters")
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", scope_id):
@@ -152,38 +241,52 @@ def scaffold_artifact(
             f"template {template_id} is not managed by copy_template.py for {artifact_type}"
         )
 
-    project_tracks = set(profile["project"]["tracks"])
-    if not tracks or len(set(tracks)) != len(tracks) or set(tracks) - project_tracks:
+    declared_tracks = set((profile.get("project") or {}).get("tracks") or ())
+    if len(set(tracks)) != len(tracks):
+        raise ArtifactActionError("artifact tracks must be unique")
+    if declared_tracks and (not tracks or set(tracks) - declared_tracks):
         raise ArtifactActionError("artifact tracks must be declared by the project")
     inventory = load_inventory(root, profile)
     if inventory.errors:
         raise ArtifactActionError("invalid inventory: " + "; ".join(inventory.errors))
-    if any(item.artifact_id == artifact_id for item in inventory.records):
-        raise ArtifactActionError(f"artifact id already exists: {artifact_id}")
-    records_by_reference = {
-        f"{item.artifact_id}@{item.revision}": item for item in inventory.records
-    }
-    sources = []
-    for reference in source_references:
-        record = records_by_reference.get(reference)
-        if record is None:
-            raise ArtifactActionError(f"source artifact is missing or revision changed: {reference}")
-        if record.effective_status != "ready":
-            raise ArtifactActionError(f"source artifact is not ready: {reference}")
-        if not metadata.get("cross_scope_inputs", False) and record.scope_id != scope_id:
+    existing_record = next(
+        (item for item in inventory.records if item.artifact_id == artifact_id), None
+    )
+    sources = _resolve_sources(inventory, metadata, scope_id, source_references)
+    if run_id:
+        planned_inputs = {
+            step.get("capability_id"): list(step.get("inputs", []) or [])
+            for step in state.get("plan", []) or []
+        }
+        pinned = planned_inputs.get(capability.capability_id, [])
+        missing = [reference for reference in pinned if reference not in source_references]
+        if missing:
             raise ArtifactActionError(
-                f"cross-scope source is not allowed: {reference} belongs to {record.scope_id}"
+                "planned inputs are not in the source references: "
+                + ", ".join(missing)
+                + f"; pass them or replan with plan --run-id {run_id}"
             )
-        sources.append(record)
-    source_types = {item.artifact_type for item in sources}
-    requires = metadata.get("requires", {})
-    missing = sorted(set(requires.get("all", [])) - source_types)
-    if missing:
-        raise ArtifactActionError("missing required source types: " + ", ".join(missing))
-    any_types = set(requires.get("any", []))
-    if any_types and not (any_types & source_types):
+    if revise:
+        if existing_record is None:
+            raise ArtifactActionError(f"cannot revise a missing artifact: {artifact_id}")
+        if existing_record.metadata.get("status") != "ready":
+            raise ArtifactActionError(
+                f"cannot revise artifact {artifact_id}: status is "
+                f"{existing_record.metadata.get('status', 'unknown')}, "
+                "only a published artifact is revised"
+            )
+        if run_id is None:
+            raise ArtifactActionError("revising an artifact needs --run-id and its run entry")
+        return _revise_artifact(
+            root=root,
+            profile=profile,
+            record=existing_record,
+            run_id=run_id,
+            source_references=source_references,
+        )
+    if existing_record is not None:
         raise ArtifactActionError(
-            "one of these source types is required: " + ", ".join(sorted(any_types))
+            f"artifact id already exists: {artifact_id}; pass --revise to publish a new revision"
         )
 
     artifact_root = artifact_root_for(profile)
@@ -195,7 +298,10 @@ def scaffold_artifact(
     relative_directory = artifact_root / scope_directory / scope_id
     content_path = relative_directory / ARTIFACT_FILENAMES[artifact_type]
     registry_run_id = run_id or "inventory-only"
-    manifest_path = Path("runs") / registry_run_id / "artifacts" / f"{artifact_id}.json"
+    workspace = project_workspace(root, str(profile["project"]["id"]), profile)
+    manifest_path = (
+        workspace / "runs" / registry_run_id / "artifacts" / f"{artifact_id}.json"
+    ).relative_to(root)
     absolute_manifest = root / manifest_path
     absolute_content = root / content_path
     if absolute_manifest.exists() or absolute_content.exists():
@@ -231,21 +337,28 @@ def scaffold_artifact(
             artifact_id=artifact_id,
             source_artifacts=list(source_references),
             register_state=False,
+            artifacts_root=artifact_root,
+            profile=profile,
         )
         created_files.append(absolute_content)
-        absolute_manifest.write_text(
-            json.dumps(artifact, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
+        write_json_atomic(absolute_manifest, artifact)
         created_files.append(absolute_manifest)
         if run_id:
+            try:
+                state_path = run_state_file(root, run_id, profile=profile)
+            except ValueError as exc:
+                raise ArtifactActionError(str(exc)) from exc
+            if state_path is None:
+                raise ArtifactActionError(
+                    f"run {run_id} does not exist under outputs/<project>/runs"
+                )
             registered = register_artifact(
-                state_path=root / "runs" / run_id / "state.json",
+                state_path=state_path,
                 artifact_id=artifact_id,
                 artifact_type=artifact_type,
                 destination=content_path,
                 producer_phase=str(metadata["phase"]),
                 source_artifacts=list(source_references),
-                evidence=[],
                 validation_status="pending",
             )
             if not registered:
@@ -255,6 +368,148 @@ def scaffold_artifact(
             created_file.unlink(missing_ok=True)
         raise ArtifactActionError(f"cannot scaffold artifact: {exc}") from exc
     return ScaffoldResult(manifest_path=manifest_path, content_path=content_path)
+
+
+def _revise_artifact(
+    *,
+    root: Path,
+    profile: dict[str, Any],
+    record: ArtifactRecord,
+    run_id: str,
+    source_references: Sequence[str],
+) -> ScaffoldResult:
+    """Reopen a published artifact for a new revision, keeping its content.
+
+    The manifest loses its publish verdict and content hash so the next
+    ``gate --mark-ready`` has to pass again; the content file is left alone
+    because the author is about to edit it.
+    """
+
+    try:
+        manifest = read_manifest(root, profile, run_id, record.artifact_id)
+    except ArtifactRecordError as exc:
+        raise ArtifactActionError(str(exc)) from exc
+    if manifest is None:
+        raise ArtifactActionError(f"artifact {record.artifact_id} has no manifest to revise")
+    try:
+        state_path = run_state_file(root, run_id, profile=profile)
+    except ValueError as exc:
+        raise ArtifactActionError(str(exc)) from exc
+    if state_path is None:
+        raise ArtifactActionError(f"run {run_id} does not exist under outputs/<project>/runs")
+    try:
+        state = load_run_state(state_path, run_id)
+    except (OSError, ValueError) as exc:
+        raise ArtifactActionError(f"invalid run state: {exc}") from exc
+    entry = next(
+        (item for item in state.get("artifacts", []) if item.get("id") == record.artifact_id),
+        None,
+    )
+    if entry is None:
+        raise ArtifactActionError(
+            f"run {run_id} does not register artifact {record.artifact_id}"
+        )
+    producer_phase = str(entry.get("producer_phase", ""))
+    manifest["revision"] = int(manifest.get("revision", 1)) + 1
+    manifest["source_artifacts"] = list(source_references)
+    manifest["status"] = "draft"
+    manifest["validation"] = {"status": "pending", "errors": []}
+    manifest.pop("content_sha256", None)
+    write_manifest(root, profile, run_id, record.artifact_id, manifest)
+    registered = register_artifact(
+        state_path=state_path,
+        artifact_id=record.artifact_id,
+        artifact_type=str(manifest["type"]),
+        destination=Path(manifest["content_path"]),
+        producer_phase=producer_phase,
+        source_artifacts=list(source_references),
+        validation_status="pending",
+    )
+    if not registered:
+        raise ArtifactActionError(f"run state does not exist: {state_path}")
+    manifest_path = manifest_relative_path(root, profile, run_id, record.artifact_id)
+    return ScaffoldResult(
+        manifest_path=manifest_path, content_path=Path(manifest["content_path"])
+    )
+
+
+def _publish_artifact(root: Path, record: ArtifactRecord, content_path: Path) -> None:
+    """Mark a manifest ready; only an explicit ``gate --mark-ready`` does this."""
+
+    content_hash = sha256_file(content_path)
+    published_hash = record.metadata.get("content_sha256")
+    if record.metadata["status"] == "ready" and published_hash != content_hash:
+        record.metadata["revision"] += 1
+    record.metadata["status"] = "ready"
+    record.metadata["content_sha256"] = content_hash
+    record.metadata["validation"] = {
+        "status": "passed",
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "errors": [],
+    }
+    write_json_atomic(root / record.path, record.metadata)
+
+
+def _gate_registered_artifact(
+    *,
+    artifact_id: str,
+    root: Path,
+    profile: dict[str, Any],
+    record: ArtifactRecord,
+    content_path: Path,
+    state_path: Path,
+    run_id: str,
+    mark_ready: bool,
+) -> GateResult:
+    """Run the stage gate and record its result, with the run lock held."""
+
+    try:
+        state = load_run_state(state_path, run_id)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return GateResult(artifact_id, False, [f"invalid run state: {exc}"])
+    try:
+        reconcile(state, root=root, profile=profile, run_id=run_id)
+    except ArtifactRecordError as exc:
+        return GateResult(artifact_id, False, [str(exc)])
+    state_artifact = next(
+        (
+            item
+            for item in state.get("artifacts", [])
+            if item.get("id") == artifact_id
+            and item.get("path") == record.metadata["content_path"]
+        ),
+        None,
+    )
+    if state_artifact is None:
+        return GateResult(
+            artifact_id,
+            False,
+            [f"run {run_id} does not register artifact {artifact_id}"],
+        )
+    if mark_ready:
+        current_phase = str(state.get("phase", ""))
+        producer_phase = str(state_artifact.get("producer_phase", ""))
+        if producer_phase != current_phase:
+            message = (
+                f"artifact {artifact_id} was produced in phase {producer_phase}, "
+                f"not the current phase {current_phase}; "
+                "pass --revise to publish a new revision"
+            )
+            # A refused publish is a precondition failure, not a verdict on the
+            # phase: leave the recorded gate result alone.
+            return GateResult(artifact_id, False, [message])
+    stage_errors = check_state(state, strict_phase=True, repo_root=root, profile=profile)
+    if stage_errors:
+        write_gate_result(state_path, state, stage_errors)
+        return GateResult(
+            artifact_id,
+            False,
+            [f"stage gate: {message}" for message in stage_errors],
+        )
+    if mark_ready:
+        _publish_artifact(root, record, content_path)
+    write_gate_result(state_path, state, [], promote_artifacts=True, repo_root=root)
+    return GateResult(artifact_id, True, marked_ready=mark_ready)
 
 
 def gate_artifact(
@@ -272,32 +527,23 @@ def gate_artifact(
     record = next((item for item in inventory.records if item.artifact_id == artifact_id), None)
     if record is None:
         return GateResult(artifact_id, False, [f"artifact does not exist: {artifact_id}"])
-    errors: list[str] = []
-    records = {f"{item.artifact_id}@{item.revision}": item for item in inventory.records}
-    for reference in record.metadata["source_artifacts"]:
-        source = records.get(reference)
-        if source is None:
-            errors.append(f"source artifact is missing or revision changed: {reference}")
-        elif source.effective_status != "ready":
-            errors.append(f"source artifact is not ready: {reference}")
+    records = {item.artifact_id: item for item in inventory.records}
+    errors = [
+        error for reference in record.metadata["source_artifacts"]
+        if (error := source_readiness_error(reference, records))
+    ]
 
     content_path = root / record.metadata["content_path"]
     if not content_path.is_file():
         errors.append(f"artifact content does not exist: {record.metadata['content_path']}")
     elif record.artifact_type == "test_cases":
         errors.extend(
-            validate_test_case_file(
-                content_path,
-                source_root=root,
-                expected_artifact_id=record.artifact_id,
-            )
+            validate_test_case_file(content_path, source_root=root)
         )
     elif record.artifact_type in ARTIFACT_SPECS:
         errors.extend(
             validate_artifact_file(
-                content_path,
-                expected_artifact_type=record.artifact_type,
-                expected_artifact_id=record.artifact_id,
+                content_path, expected_artifact_type=record.artifact_type
             )
         )
     if errors:
@@ -311,59 +557,32 @@ def gate_artifact(
             [f"artifact belongs to run {artifact_run_id}, not {run_id}"],
         )
     effective_run_id = run_id or artifact_run_id
-    state_path: Path | None = None
-    state: dict[str, Any] | None = None
-    if effective_run_id:
-        state_path = root / "runs" / str(effective_run_id) / "state.json"
-        if not state_path.is_file():
-            return GateResult(
-                artifact_id,
-                False,
-                [f"run state does not exist: runs/{effective_run_id}/state.json"],
-            )
-        try:
-            state = load_run_state(state_path, str(effective_run_id))
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
-            return GateResult(artifact_id, False, [f"invalid run state: {exc}"])
-        state_artifact = next(
-            (
-                item
-                for item in state.get("artifacts", [])
-                if item.get("id") == artifact_id
-                and item.get("path") == record.metadata["content_path"]
-            ),
-            None,
+    if not effective_run_id:
+        if mark_ready:
+            _publish_artifact(root, record, content_path)
+        return GateResult(artifact_id, True, marked_ready=mark_ready)
+    try:
+        state_path = run_state_file(root, str(effective_run_id), profile=profile)
+    except ValueError as exc:
+        return GateResult(artifact_id, False, [str(exc)])
+    if state_path is None or not state_path.is_file():
+        return GateResult(
+            artifact_id,
+            False,
+            [f"run {effective_run_id} does not exist under outputs/<project>/runs"],
         )
-        if state_artifact is None:
-            return GateResult(
-                artifact_id,
-                False,
-                [f"run {effective_run_id} does not register artifact {artifact_id}"],
+    # The gate mutates the run, so it must hold the same lock as record/plan/gate.
+    try:
+        with file_lock(state_path):
+            return _gate_registered_artifact(
+                artifact_id=artifact_id,
+                root=root,
+                profile=profile,
+                record=record,
+                content_path=content_path,
+                state_path=state_path,
+                run_id=str(effective_run_id),
+                mark_ready=mark_ready,
             )
-        stage_errors = check_state(state, strict_phase=True, repo_root=root)
-        if stage_errors:
-            write_gate_result(state_path, state, stage_errors)
-            return GateResult(
-                artifact_id,
-                False,
-                [f"stage gate: {message}" for message in stage_errors],
-            )
-    if mark_ready:
-        record.metadata["status"] = "ready"
-        record.metadata["content_sha256"] = sha256_file(content_path)
-        record.metadata["validation"] = {
-            "status": "passed",
-            "checked_at": datetime.now(timezone.utc).isoformat(),
-            "errors": [],
-        }
-        (root / record.path).write_text(
-            json.dumps(record.metadata, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        if state_path is not None and state is not None:
-            for item in state.get("artifacts", []):
-                if item.get("id") == artifact_id:
-                    item["validation"] = {"status": "passed"}
-                    break
-            write_gate_result(state_path, state, [])
-    return GateResult(artifact_id, True, marked_ready=mark_ready)
+    except LockTimeoutError as exc:
+        return GateResult(artifact_id, False, [str(exc)])

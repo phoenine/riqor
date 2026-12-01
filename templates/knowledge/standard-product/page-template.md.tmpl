@@ -1,0 +1,50 @@
+---
+id: <domain>/<slug>
+title: <一句话说清这一次业务行为>
+type: scenario
+domains: [<domain>]
+sources:
+  - type: repository_file
+    locator: <仓库路径或 wiki URL>
+    revision: <commit sha / 版本号 / 文件哈希>
+related:
+  - path: <domain>
+    relation: belongs_to
+  # 直接依赖其他知识页时再加一条（路径相对 knowledge root 或仓库根）：
+  # - path: domains/order/refund-policy.md
+  #   relation: depends_on
+confidence: confirmed
+last_verified: "2026-12-01"
+aliases: []
+extensions: {}
+---
+
+# <页面标题：一次业务行为>
+
+复制本文件到 `domains/<domain>/<slug>.md`，替换所有 `<...>` 占位符，删掉不适用的
+注释和段落。一个页面只写一次业务行为；跨域时用 `depends_on` 指过去，不要复制正文。
+
+## 结论
+
+用 3–5 行回答「谁在什么条件下做了什么，系统给出什么结果」。只写当前已确认的行为，
+候选方案、待定项和不做的部分放到「边界」或 `../_gaps.md`。
+
+## 依据
+
+- 需求 / 设计来源：`locator` + `revision`，与 frontmatter 的 `sources` 一一对应。
+- 关键代码位置：仓库路径 + 函数或模块名（可选）。
+- 用户确认：确认人、确认时间、确认的是哪一版内容（`type: user_confirmation` 时写）。
+
+没有可回查依据的内容不要写进「结论」。
+
+## 边界
+
+- 适用范围：哪些场景、哪些端、哪些版本。
+- 明确不做：容易被误以为包含的行为。
+- 已知缺口 / 例外：链接到 `../_gaps.md` 的具体条目，或说明触发条件。
+
+## 维护人
+
+- 负责人：<owner>（复核来源、维护 `last_verified`）
+- 复核周期：默认 90 天；过期后 `python -m tools.knowledge stale` 会列出本页。
+- 变更记录：改动「结论」时同步更新 `sources` 与 `last_verified`。

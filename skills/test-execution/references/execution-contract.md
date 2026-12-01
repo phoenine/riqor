@@ -23,3 +23,14 @@ definitions are contract errors.
 JUnit is evidence, not the decision itself. Preserve its path and runner
 command. `reporting` computes summaries only from normalized statuses and must
 not count `blocked`, `skipped`, `not_run`, or `infrastructure_error` as passed.
+
+Manual executions add one status convention: `partial` — assertions that could
+run all passed, but one assertion or DATA row lacks a live environment (or was
+skipped on user direction) and is covered by code-path verification plus a
+recorded environment gap. `partial` is a legitimate final verdict for a
+manual case, not a defect in the record; the uncovered branch stays visible in
+the row's evidence column. A manual case with a code-level flaw discovered in
+its own backup/observability channels (e.g. a promised recovery channel
+disabled by config) is still `partial`/`passed` for its own assertions, with
+the flaw recorded as a FINDING row — findings never silently downgrade the
+case verdict, nor does a passing verdict swallow the finding.

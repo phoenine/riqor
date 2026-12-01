@@ -9,12 +9,12 @@
 **Skills:** `reporting`
 
 ```bash
-python3 tools/copy_template.py \
+python -m tools.copy_template \
   --run-id <run-id> \
   --template run-summary \
   --producer-phase "Optional Test Report" \
   --artifact-id RUN-SUMMARY-001 \
-  --destination <artifact-root>/<scope>/reports/<feature>-run-summary.md
+  --destination outputs/<project>/features/<feature>/run-summary.md
 ```
 
 **Skip:** `optional_skip:Optional Test Report: <reason>`

@@ -4,7 +4,7 @@
   "title": "Agent-next Knowledge Page",
   "type": "object",
   "additionalProperties": false,
-  "required": ["id", "title", "type", "confidence"],
+  "required": ["id", "title", "type"],
   "properties": {
     "id": {"type": "string", "minLength": 1},
     "title": {"type": "string", "minLength": 1},
@@ -12,23 +12,59 @@
       "type": "string",
       "enum": ["index", "term", "business_rule", "user_flow", "architecture", "interface", "data_model", "test_strategy", "operation", "scenario"]
     },
-    "domains": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+    "domains": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1}
+    },
     "aliases": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
     "sources": {"type": "array", "items": {"$ref": "#/$defs/source"}},
     "related": {"type": "array", "items": {"$ref": "#/$defs/relation"}},
     "confidence": {"type": "string", "enum": ["observed", "inferred", "confirmed", "deprecated"]},
-    "last_verified": {"type": "string", "format": "date"},
+    "last_verified": {"type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
     "extensions": {"type": "object"}
   },
+  "allOf": [
+    {
+      "if": {
+        "required": ["type"],
+        "properties": {"type": {"const": "index"}}
+      },
+      "then": {},
+      "else": {
+        "required": ["domains", "sources", "last_verified"],
+        "properties": {
+          "domains": {"minItems": 1},
+          "sources": {"minItems": 1}
+        }
+      }
+    }
+  ],
   "$defs": {
     "source": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "reference"],
+      "required": ["type", "revision"],
+      "anyOf": [
+        {
+          "required": ["locator"],
+          "properties": {"locator": {"type": "string", "minLength": 1}}
+        },
+        {
+          "required": ["url"],
+          "properties": {"url": {"type": "string", "minLength": 1}}
+        },
+        {
+          "required": ["path"],
+          "properties": {"path": {"type": "string", "minLength": 1}}
+        }
+      ],
       "properties": {
         "type": {"type": "string", "enum": ["document", "repository_file", "user_confirmation"]},
-        "reference": {"type": "string", "minLength": 1},
-        "revision": {"type": "string"}
+        "locator": {"type": "string", "minLength": 1},
+        "url": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "minLength": 1},
+        "revision": {"type": "string", "minLength": 1}
       }
     },
     "relation": {
@@ -37,9 +73,8 @@
       "required": ["path", "relation"],
       "properties": {
         "path": {"type": "string", "minLength": 1},
-        "relation": {"type": "string", "minLength": 1}
+        "relation": {"type": "string", "enum": ["belongs_to", "depends_on"]}
       }
     }
   }
 }
-

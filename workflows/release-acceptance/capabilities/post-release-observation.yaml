@@ -1,0 +1,10 @@
+schema_version: 1
+id: release-observation
+title: Observe a released feature after roll-out
+description: Record post-release observation notes against the release scope; the phase requires skills, not an artifact.
+workflow: release-acceptance
+phase: Optional Post-release Observation
+produces: []
+side_effect: false
+action_class: local_write
+skill: reporting

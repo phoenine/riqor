@@ -19,8 +19,12 @@ passes. When prose and machine rules differ, the Workflow manifest wins.
 Run the gate before presenting a phase as complete:
 
 ```bash
-python3 tools/stage_gate.py --state runs/<run-id>/state.json
+python -m tools.stage_gate --state outputs/<project>/runs/<run-id>/state.json
 ```
+
+The repository root is the ancestor of that file which contains `tools/` and
+`workflows/`. `--root <repo>` overrides the inference. `--entry` and `--phase`
+must already match the run; they do not move it.
 
 Use `--global-only` to run only cross-phase checks. By default, the tool also
 applies the phase rule for the current `entry` + `phase`.
@@ -84,7 +88,7 @@ Every phase must satisfy these checks:
 
 | Check | Required Evidence |
 |---|---|
-| Run state exists | `runs/<run-id>/state.json` or equivalent durable state. |
+| Run state exists | `outputs/<project>/runs/<run-id>/state.json` or equivalent durable state. |
 | Run state version current | `schema_version` matches the current schema contract. Legacy states require explicit migration. |
 | Project and owning tracks selected | Runs record `project_id` and one or more Project Profile `tracks`. |
 | Release scope tracks selected | Release-acceptance baseline and scope phases record one or more Project Profile `release_scope_tracks`. |
@@ -125,6 +129,12 @@ These actions must never run before explicit user confirmation:
     `artifact_type`, template section markers)
 - Every generated artifact must record minimal metadata: `id`, `type`,
   `producer_phase`, `source_artifacts`, `evidence`, and `validation`.
+- `validation` in Run State is a projection of the artifact manifest
+  (`outputs/<project>/runs/<run>/artifacts/<id>.json`): a passing phase gate sets the phase's
+  artifacts to `passed` and mirrors that into the manifest. The gate compares the
+  two and fails on a mismatch instead of trusting either copy. Validation and
+  publication stay separate: a passing gate never sets `status: ready`, so a
+  draft is not selectable by Inventory until `gate --mark-ready` publishes it.
 - A phase can complete without an artifact only when the workflow explicitly
   marks the artifact as not required and explains why.
 

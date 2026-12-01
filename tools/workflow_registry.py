@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+try:  # imported as ``tools.<module>``
+    from .errors import AgentNextError
+except ImportError:  # imported as a flat module (scripts, tests)
+    from errors import AgentNextError
+
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -17,6 +22,7 @@ class WorkflowPhase:
     name: str
     document: str
     gate: dict
+    aliases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -34,7 +40,7 @@ class WorkflowRegistry:
     errors: list[str] = field(default_factory=list)
 
 
-class WorkflowRegistryError(ValueError):
+class WorkflowRegistryError(AgentNextError):
     """Raised when a workflow pack cannot be loaded safely."""
 
 
@@ -92,7 +98,31 @@ def load_workflows(root: Path) -> WorkflowRegistry:
                 )
             else:
                 names.add(name)
-                phases.append(WorkflowPhase(name, phase_document, dict(phase["gate"])))
+                aliases = tuple(str(alias) for alias in phase.get("aliases", []))
+                phases.append(
+                    WorkflowPhase(name, phase_document, dict(phase["gate"]), aliases)
+                )
+        alias_errors: list[str] = []
+        canonical_names = {phase.name.lower() for phase in phases}
+        alias_owner: dict[str, str] = {}
+        for phase in phases:
+            for alias in phase.aliases:
+                key = " ".join(alias.split()).lower()
+                if key in canonical_names:
+                    alias_errors.append(
+                        f"{relative}: alias {alias!r} of phase {phase.name} "
+                        "collides with a phase name"
+                    )
+                elif alias_owner.get(key, phase.name) != phase.name:
+                    alias_errors.append(
+                        f"{relative}: alias {alias!r} is declared by both "
+                        f"{alias_owner[key]} and {phase.name}"
+                    )
+                else:
+                    alias_owner[key] = phase.name
+        if alias_errors:
+            registry.errors.extend(alias_errors)
+            continue
         if len(phases) != len(document["phases"]):
             continue
         registry.records[workflow_id] = WorkflowRecord(

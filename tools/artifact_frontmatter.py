@@ -431,8 +431,45 @@ def validate_risk_analysis_body(text: str) -> list[str]:
     return errors
 
 
-def validate_automation_classification_body(text: str) -> list[str]:
+CLASSIFICATION_COLUMNS = (
+    "TC-ID",
+    "Level",
+    "Target",
+    "观测结果",
+    "缺失依赖",
+    "隔离与清理",
+    "重合度",
+    "判定理由",
+    "依赖仓库",
+)
+
+
+def classification_row_errors(text: str) -> list[str]:
+    """Reject half-formed classification rows instead of ignoring them.
+
+    The selector only accepts nine-cell rows, so an eight-cell row used to be
+    skipped silently and surfaced much later as "no eligible cases".
+    """
+
     errors: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if not cells or not re.fullmatch(r"TC-\d+", cells[0]):
+            continue
+        if len(cells) != len(CLASSIFICATION_COLUMNS):
+            errors.append(
+                f"classification row {cells[0]} has {len(cells)} cells; "
+                f"expected {len(CLASSIFICATION_COLUMNS)} "
+                f"({' / '.join(CLASSIFICATION_COLUMNS)})"
+            )
+    return errors
+
+
+def validate_automation_classification_body(text: str) -> list[str]:
+    errors: list[str] = classification_row_errors(text)
     rows = AUTOMATION_CLASSIFICATION_ROW_RE.findall(text)
     if not rows:
         return [

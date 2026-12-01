@@ -120,14 +120,12 @@ class ValidateArtifactTests(unittest.TestCase):
             errors = validate_artifact.validate_artifact_file(
                 destination,
                 expected_artifact_type="requirement_spec",
-                expected_artifact_id="REQ-SPEC-001",
             )
             self.assertTrue(any("untouched managed template" in error for error in errors))
             complete_requirement(destination)
             errors = validate_artifact.validate_artifact_file(
                 destination,
                 expected_artifact_type="requirement_spec",
-                expected_artifact_id="REQ-SPEC-001",
             )
             self.assertEqual(errors, [])
 
@@ -366,7 +364,6 @@ class ValidateArtifactTests(unittest.TestCase):
             errors = validate_artifact.validate_artifact_file(
                 destination,
                 expected_artifact_type="regression_plan",
-                expected_artifact_id="REG-PLAN-001",
             )
             self.assertEqual(errors, [])
 
@@ -395,6 +392,29 @@ class ValidateArtifactTests(unittest.TestCase):
                 path, expected_artifact_type="automation_classification"
             )
             self.assertTrue(any("valid TC-### / Level / Target" in error for error in errors))
+
+
+class ClassificationRowShapeTests(unittest.TestCase):
+    frontmatter = load_tool("artifact_frontmatter")
+
+    def test_a_short_row_is_reported_not_skipped(self) -> None:
+        text = (
+            "| TC-ID | Level | Target |\n"
+            "|---|---|---|\n"
+            "| TC-001 | A1 | api |\n"
+        )
+        errors = self.frontmatter.classification_row_errors(text)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("TC-001 has 3 cells", errors[0])
+        self.assertIn("expected 9", errors[0])
+
+    def test_a_full_row_is_accepted(self) -> None:
+        text = (
+            "| TC-ID | Level | Target | 观测结果 | 缺失依赖 | 隔离与清理 | 重合度 | 判定理由 | 依赖仓库 |\n"
+            "|---|---|---|---|---|---|---|---|---|\n"
+            "| TC-001 | A1 | api | result | none | isolated | match | reason | repo |\n"
+        )
+        self.assertEqual(self.frontmatter.classification_row_errors(text), [])
 
 
 if __name__ == "__main__":

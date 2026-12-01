@@ -122,15 +122,6 @@ class ValidateTestCasesTests(unittest.TestCase):
             errors = validate_test_cases.validate_test_case_file(path)
             self.assertTrue(any("invalid case heading" in error or "no TC-00N" in error for error in errors))
 
-    def test_artifact_identity_is_not_read_from_output_body(self):
-        with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cases.md"
-            path.write_text(VALID_CASE, encoding="utf-8")
-            errors = validate_test_cases.validate_test_case_file(
-                path, expected_artifact_id="TC-WRONG-001"
-            )
-            self.assertEqual(errors, [])
-
     def test_camel_case_title_fails(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "cases.md"

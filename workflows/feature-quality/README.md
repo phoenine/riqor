@@ -12,20 +12,21 @@ Optional: test points, test cases, automation plan, test-management sync, run su
 
 ## Deliverable Routing
 
-`{root}` = the active Project Profile `artifacts.root` plus scope and owning
-track. Never write deliverables under `runs/`.
+Deliverables live under `outputs/<project>/features/<feature>/`, one file per
+artifact type. The scope directory (`features/`, `bugs/`, `releases/`) comes from
+the workflow; never write deliverables under `runs/`.
 
 | Phase | Template | Artifact type | Example path |
 |---|---|---|---|
-| Requirement Specification | `requirement-spec` | `requirement_spec` | `{root}requirements/<feature>-requirement-spec.md` |
-| Risk Analysis | `risk-analysis` | `risk_analysis` | `{root}risks/<feature>-risk-analysis.md` |
-| Test Design | `test-points` | `test_points` | `{root}test-points/<feature>-test-points.md` |
-| Test Design | `test-cases` | `test_cases` | `{root}test-cases/<feature>-test-cases.md` |
-| Optional Case Sync Or Generation | `automation-classification` | `automation_classification` | `{root}automation/<feature>-classification.md` |
-| Optional Case Sync Or Generation | `automation-implementation` | `automation_implementation` | `{root}automation/<feature>-implementation.md` |
-| Optional Case Execute | `execution-record` | `execution_record` | `{root}execution/<feature>-execution-record.md` |
-| Optional Bug Report | `bug-report` | `bug_report` | `{root}reports/<feature>-bug-report.md` |
-| Optional Test Report | `run-summary` | `run_summary` | `{root}reports/<feature>-run-summary.md` |
+| Requirement Specification | `requirement-spec` | `requirement_spec` | `outputs/<project>/features/<feature>/requirement-spec.md` |
+| Risk Analysis | `risk-analysis` | `risk_analysis` | `outputs/<project>/features/<feature>/risk-analysis.md` |
+| Test Design | `test-points` | `test_points` | `outputs/<project>/features/<feature>/test-points.md` |
+| Test Design | `test-cases` | `test_cases` | `outputs/<project>/features/<feature>/test-cases.md` |
+| Optional Case Sync Or Generation | `automation-classification` | `automation_classification` | `outputs/<project>/features/<feature>/automation-classification.md` |
+| Optional Case Sync Or Generation | `automation-implementation` | `automation_implementation` | `outputs/<project>/features/<feature>/automation-implementation.md` |
+| Optional Case Execute | `execution-record` | `execution_record` | `outputs/<project>/features/<feature>/execution-record.md` |
+| Optional Bug Report | `bug-report` | `bug_report` | `outputs/<project>/features/<feature>/bug-report.md` |
+| Optional Test Report | `run-summary` | `run_summary` | `outputs/<project>/features/<feature>/run-summary.md` |
 
 Validate: `validate_artifact.py`, `validate_test_cases.py` (cases),
 `traceability_lint.py`, `stage_gate.py`.
@@ -33,7 +34,7 @@ Validate: `validate_artifact.py`, `validate_test_cases.py` (cases),
 ## Lazy-load phase docs
 
 ```bash
-python3 tools/phase_doc.py --entry feature-quality --phase "<phase>"
+python -m tools.phase_doc --entry feature-quality --phase "<phase>"
 ```
 
 Set `state.workflow` to `workflows/feature-quality/README.md`.

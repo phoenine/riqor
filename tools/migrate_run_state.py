@@ -22,6 +22,8 @@ from run_state_schema import (  # noqa: E402
     CURRENT_SCHEMA_VERSION,
     LEGACY_SCHEMA_VERSION,
     PREVIOUS_SCHEMA_VERSION,
+    SCHEMA_VERSION_2,
+    SCHEMA_VERSION_3,
     detect_schema_version,
 )
 from validate_run_state import (  # noqa: E402
@@ -31,6 +33,8 @@ from validate_run_state import (  # noqa: E402
     load_json,
 )
 
+
+ROUTER_SKILL = "agent-next"
 
 LEGACY_WORKFLOW_VALUES = {
     entry: {entry, f"workflows/{entry}.md"}
@@ -71,10 +75,16 @@ def build_candidate(state: dict[str, Any]) -> tuple[dict[str, Any], list[dict[st
         return candidate, actions, ["schema_version must be an integer"]
     if version == CURRENT_SCHEMA_VERSION:
         return candidate, actions, blockers
-    if version not in {LEGACY_SCHEMA_VERSION, PREVIOUS_SCHEMA_VERSION}:
+    if version not in {
+        LEGACY_SCHEMA_VERSION,
+        SCHEMA_VERSION_2,
+        SCHEMA_VERSION_3,
+        PREVIOUS_SCHEMA_VERSION,
+    }:
         return candidate, actions, [
             f"unsupported schema_version {version}; expected "
-            f"{LEGACY_SCHEMA_VERSION}, {PREVIOUS_SCHEMA_VERSION}, or {CURRENT_SCHEMA_VERSION}"
+            f"{LEGACY_SCHEMA_VERSION}, {SCHEMA_VERSION_2}, {SCHEMA_VERSION_3}, "
+            f"{PREVIOUS_SCHEMA_VERSION}, or {CURRENT_SCHEMA_VERSION}"
         ]
 
     candidate["schema_version"] = CURRENT_SCHEMA_VERSION
@@ -86,6 +96,56 @@ def build_candidate(state: dict[str, Any]) -> tuple[dict[str, Any], list[dict[st
             "reason": "mark state with the current schema contract",
         }
     )
+
+    if version < CURRENT_SCHEMA_VERSION:
+        artifacts = candidate.get("artifacts")
+        if isinstance(artifacts, list):
+            for index, artifact in enumerate(artifacts):
+                if not isinstance(artifact, dict) or "evidence" not in artifact:
+                    continue
+                evidence = artifact.pop("evidence")
+                actions.append(
+                    {
+                        "field": f"artifacts[{index}].evidence",
+                        "from": evidence,
+                        "to": "removed",
+                        "reason": "schema v5 keeps artifact evidence only in the run manifest",
+                    }
+                )
+
+    if version < CURRENT_SCHEMA_VERSION:
+        for field, default in (
+            ("goal", ""),
+            ("current_capability", ""),
+            ("plan", []),
+            ("events", []),
+        ):
+            if field in candidate:
+                continue
+            candidate[field] = default
+            actions.append(
+                {
+                    "field": field,
+                    "from": None,
+                    "to": default,
+                    "reason": "schema v4 records goal, capability, plan, and events",
+                }
+            )
+
+    if version < CURRENT_SCHEMA_VERSION:
+        for field in ("required_skills", "loaded_skills"):
+            skills = candidate.get(field)
+            if not isinstance(skills, list) or ROUTER_SKILL in skills:
+                continue
+            skills.insert(0, ROUTER_SKILL)
+            actions.append(
+                {
+                    "field": field,
+                    "from": "without the router skill",
+                    "to": f"includes {ROUTER_SKILL}",
+                    "reason": "every run requires the router skill receipt",
+                }
+            )
 
     entry = candidate.get("entry")
     workflow = candidate.get("workflow")
@@ -128,10 +188,14 @@ def audit_state(path: Path, schema_path: Path = DEFAULT_SCHEMA) -> tuple[dict[st
     if not blockers:
         blockers.extend(check_schema(candidate, schema_path))
     validation_errors = [] if blockers else check_semantic_rules(candidate)
-    if detected_version == CURRENT_SCHEMA_VERSION:
-        status = "current" if not blockers else "blocked"
+    # A migrated state that still fails semantic validation is not "ready":
+    # migrating it would publish a file the gate is guaranteed to refuse.
+    if blockers or validation_errors:
+        status = "blocked"
+    elif detected_version == CURRENT_SCHEMA_VERSION:
+        status = "current"
     else:
-        status = "ready" if not blockers else "blocked"
+        status = "ready"
     report = {
         "path": path.as_posix(),
         "detected_version": detected_version,
@@ -193,7 +257,7 @@ def build_report(results: list[dict[str, Any]], *, write: bool) -> dict[str, Any
             "current": sum(item["status"] == "current" for item in results),
             "ready": sum(item["status"] == "ready" for item in results),
             "blocked": sum(item["status"] == "blocked" for item in results),
-            "with_validation_warnings": sum(bool(item["post_migration_validation_errors"]) for item in results),
+            "with_validation_errors": sum(bool(item["post_migration_validation_errors"]) for item in results),
             "written": sum(bool(item.get("written")) for item in results),
         },
         "states": results,
@@ -241,14 +305,14 @@ def main() -> int:
         print(
             f"Run-state migration {report['mode']}: total={summary['total']} "
             f"current={summary['current']} ready={summary['ready']} "
-            f"blocked={summary['blocked']} warnings={summary['with_validation_warnings']} "
+            f"blocked={summary['blocked']} validation_errors={summary['with_validation_errors']} "
             f"written={summary['written']}"
         )
         for result in results:
             print(
                 f"- {result['status']}: {result['path']} "
                 f"({len(result['actions'])} actions, {len(result['blockers'])} blockers, "
-                f"{len(result['post_migration_validation_errors'])} warnings)"
+                f"{len(result['post_migration_validation_errors'])} validation errors)"
             )
     return 1 if any(result["status"] == "blocked" for result in results) else 0
 

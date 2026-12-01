@@ -1,0 +1,16 @@
+schema_version: 1
+
+project:
+  id: shop-platform
+  name: Shop Platform
+  description: Minimal example for validating Agent-next project contracts.
+  tracks: [web, backend]
+  default_track: backend
+
+knowledge:
+  root: outputs/shop-platform/knowledge
+  template: standard-product
+  index: outputs/shop-platform/knowledge/_index.md
+
+artifacts:
+  root: outputs/shop-platform

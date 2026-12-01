@@ -4,12 +4,12 @@ These instructions apply to the entire repository.
 
 ## Source of truth
 
-- Product and architecture decisions: `docs/agent-next-generalization-v0.1.md`
 - Project Profile contract: `schemas/project-profile.schema.json`
 - Artifact contract: `schemas/artifact.schema.json`
 - Capability contract: `schemas/capability.schema.json`
 - Workflow Pack contract: `schemas/workflow.schema.json`
 - Automation Provider contract: `schemas/automation-provider.schema.json`
+- End-to-end walkthrough: `docs/quickstart-shop-platform.md`
 
 ## Implementation rules
 
@@ -36,7 +36,9 @@ These instructions apply to the entire repository.
 
 Run from the repository root:
 
+Use the project virtualenv. A system Python without PyYAML cannot import the CLI.
+
 ```bash
-python -m unittest discover -s tests -p 'test_*.py'
-python -m tools.agent_next doctor --project examples/shop-platform/project.yaml
+.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
+.venv/bin/python -m tools.agent_next doctor --project config/project.example.yaml
 ```
