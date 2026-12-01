@@ -500,9 +500,15 @@ for CI.
 ## Run tests
 
 ```bash
+.venv/bin/ruff check .
 .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 .venv/bin/python -m tools.agent_next doctor --project config/project.example.yaml
 ```
+
+CI runs the same three commands on Python 3.12. `tests/test_smoke_pipeline.py`
+walks the shipped example end to end (register → intake gate → requirement
+specification → published artifact → doctor) in a temporary workspace, so the
+cross-module paths are covered by the unit suite too.
 
 ## Repository map
 

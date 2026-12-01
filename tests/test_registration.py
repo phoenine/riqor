@@ -70,7 +70,7 @@ class RegistrationTests(unittest.TestCase):
                 ready=True,
             )
             first = registration.register_existing_artifact(**kwargs)
-            manifest = root / first.manifest_path
+            self.assertTrue((root / first.manifest_path).is_file())
 
             with self.assertRaisesRegex(
                 registration.RegistrationError, "pass --revise"

@@ -19,11 +19,11 @@ if __package__ in {None, ""}:
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from contracts import ContractError, load_markdown_frontmatter  # noqa: E402
-    from environment import ENV_GROUPS, discover_groups  # noqa: E402
+    from environment import discover_groups  # noqa: E402
     from paths import configured_project_profiles  # noqa: E402
 else:
     from .contracts import ContractError, load_markdown_frontmatter
-    from .environment import ENV_GROUPS, discover_groups
+    from .environment import discover_groups
     from .paths import configured_project_profiles
 
 

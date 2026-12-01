@@ -17,7 +17,6 @@ from typing import Any
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from artifact_frontmatter import ARTIFACT_SPECS  # noqa: E402
     from gate_artifacts import (  # noqa: E402
         check_artifact_validation_records,
         check_test_case_artifacts,
@@ -33,36 +32,26 @@ if __package__ in {None, ""}:
         resolve_run_dir,
     )
     from phases import (  # noqa: E402
-        CANONICAL_PHASES,  # compatibility export for direct stage_gate consumers
+        CANONICAL_PHASES,  # noqa: F401  compatibility export for stage_gate consumers
         normalize_phase,
         phase_validation_error,
         workflow_readme_path,
     )
     from run_state import append_event  # noqa: E402
     from run_state_schema import CURRENT_SCHEMA_VERSION  # noqa: E402
-    from tools.inventory import load_project_inventory  # noqa: E402
     from traceability_lint import lint_run_state_traceability  # noqa: E402
-    from validate_artifact import validate_artifact_file  # noqa: E402
-    from validate_test_cases import (  # noqa: E402
-        CASE_RULES_PATH,
-        COVERAGE_REVIEW_RULES_PATH,
-        TEST_CASE_DESIGN_RULES_PATH,
-        validate_test_case_file,
-    )
     from workflow_registry import (  # noqa: E402
         WorkflowRegistryError,
         load_workflow,
         load_workflows,
     )
 else:
-    from .artifact_frontmatter import ARTIFACT_SPECS
     from .gate_artifacts import (
         check_artifact_validation_records,
         check_test_case_artifacts,
         check_templated_artifacts,
     )
     from .gate_common import _managed_roots, has_note, sha256_file
-    from .inventory import load_project_inventory
     from .jsonio import LockTimeoutError, file_lock, write_json_atomic
     from .paths import (
         AGENT_NEXT_ROOT,
@@ -72,7 +61,7 @@ else:
         resolve_run_dir,
     )
     from .phases import (
-        CANONICAL_PHASES,  # compatibility export for direct stage_gate consumers
+        CANONICAL_PHASES,  # noqa: F401  compatibility export for stage_gate consumers
         normalize_phase,
         phase_validation_error,
         workflow_readme_path,
@@ -80,13 +69,6 @@ else:
     from .run_state import append_event
     from .run_state_schema import CURRENT_SCHEMA_VERSION
     from .traceability_lint import lint_run_state_traceability
-    from .validate_artifact import validate_artifact_file
-    from .validate_test_cases import (
-        CASE_RULES_PATH,
-        COVERAGE_REVIEW_RULES_PATH,
-        TEST_CASE_DESIGN_RULES_PATH,
-        validate_test_case_file,
-    )
     from .workflow_registry import WorkflowRegistryError, load_workflow, load_workflows
 
 

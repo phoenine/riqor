@@ -7,7 +7,6 @@ try:  # imported as ``tools.<module>``
 except ImportError:  # imported as a flat module (scripts, tests)
     from errors import AgentNextError
 
-import json
 import re
 from dataclasses import dataclass
 from pathlib import Path

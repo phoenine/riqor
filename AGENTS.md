@@ -39,6 +39,7 @@ Run from the repository root:
 Use the project virtualenv. A system Python without PyYAML cannot import the CLI.
 
 ```bash
+.venv/bin/ruff check .
 .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 .venv/bin/python -m tools.agent_next doctor --project config/project.example.yaml
 ```

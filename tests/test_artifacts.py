@@ -8,7 +8,6 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-import yaml
 
 from tools.artifacts import ArtifactActionError, gate_artifact, scaffold_artifact
 from tools.contracts import load_yaml

@@ -22,7 +22,13 @@ from .artifact_record import (
 )
 from .contracts import validate_artifact
 from .copy_template import TEMPLATES, create_artifact_from_template, register_artifact
-from .inventory import ArtifactRecord, artifact_root_for, load_inventory, source_readiness_error
+from .inventory import (
+    ArtifactRecord,
+    InventoryReport,
+    artifact_root_for,
+    load_inventory,
+    source_readiness_error,
+)
 from .planner import CapabilityRecord
 from .jsonio import LockTimeoutError, file_lock, write_json_atomic
 from .run_state import load_state as load_run_state, run_scope_error, sha256_file
@@ -30,7 +36,7 @@ from .stage_gate import check_state, write_gate_result
 from .validate_artifact import validate_artifact_file
 from .validate_test_cases import validate_test_case_file
 from .workflow_registry import WorkflowRegistryError, load_workflow
-from .paths import project_workspace, resolve_run_dir, run_state_file
+from .paths import project_workspace, run_state_file
 
 
 @dataclass(frozen=True)
@@ -146,7 +152,7 @@ def load_template_registry(root: Path) -> TemplateRegistry:
 
 
 def _resolve_sources(
-    inventory: Inventory,
+    inventory: InventoryReport,
     metadata: dict[str, Any],
     scope_id: str,
     source_references: Sequence[str],
@@ -252,7 +258,7 @@ def scaffold_artifact(
     existing_record = next(
         (item for item in inventory.records if item.artifact_id == artifact_id), None
     )
-    sources = _resolve_sources(inventory, metadata, scope_id, source_references)
+    _resolve_sources(inventory, metadata, scope_id, source_references)
     if run_id:
         planned_inputs = {
             step.get("capability_id"): list(step.get("inputs", []) or [])

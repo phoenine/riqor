@@ -353,9 +353,12 @@ agent-next repositories --project my-project --run-id feature-checkout \
 ## 运行测试
 
 ```bash
+.venv/bin/ruff check .
 .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 .venv/bin/python -m tools.agent_next doctor --project config/project.example.yaml
 ```
+
+CI 在 Python 3.12 上跑这三条命令。`tests/test_smoke_pipeline.py` 会在临时工作区里用仓库自带示例走完整链路（登记 → Intake 门禁 → 需求说明书 → 发布产物 → doctor），跨模块路径因此也纳入单元测试。
 
 ## 仓库结构
 

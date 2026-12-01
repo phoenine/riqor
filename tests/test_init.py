@@ -18,6 +18,7 @@ from helpers import seed_automation_repository
 from tools.knowledge import (
     check_backlinks,
     generate_backlinks,
+    validate_knowledge_page,
     validate_knowledge_pages,
 )
 from tools.contracts import (
@@ -26,7 +27,6 @@ from tools.contracts import (
     validate_project_profile,
     validate_schema,
 )
-from tools.knowledge import validate_knowledge_page, validate_knowledge_pages
 
 
 class InitProjectTests(unittest.TestCase):

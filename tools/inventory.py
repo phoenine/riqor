@@ -8,7 +8,7 @@ from typing import Any
 
 from .contracts import validate_artifact
 from .run_state import sha256_file
-from .paths import workspace_relative, project_workspace, run_state_file
+from .paths import project_workspace, workspace_relative
 
 
 @dataclass
